@@ -61,7 +61,7 @@ class Stills:
         now = (self.version(), self.store.meta["rev"], time.strftime("%F"))      # 沒有任何更新就不用重算
         if self.memo[0] == now:
             return self.memo[1]
-        looks = [[p.get(k) for k in LOOKS] + [len(p["releases"]), [x.get("ok") for x in p["parts"]], p["thirsty"] > 0] for p in self.store.state()["projects"]]
+        looks = [[p.get(k) for k in LOOKS] + [len(p["releases"]), [x.get("ok") for x in p["parts"]], p["thirsty"]] for p in self.store.state()["projects"]]
         self.memo = (now, hashlib.sha1(json.dumps([now[0], sorted(looks, key=lambda x: x[0])], ensure_ascii=False).encode()).hexdigest()[:16])
         return self.memo[1]
 

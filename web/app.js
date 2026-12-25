@@ -131,41 +131,13 @@ function renderDetail() {
 }
 
 // ---- 森林 ----
-const labels = new Map(); let names = [];
-function label(t, mini) {                                   // 一棵樹的名字牌；先畫好的圖和立體森林共用同一塊，接手時不會閃
-  let l = labels.get(t.id); if (!l) { l = document.createElement('span'); $('#labels').append(l); labels.set(t.id, l); }
-  const k = `${t.p.name}|${t.p.water}|${t.p.thirsty}|${t.id === open}|${mini}`; if (l.k !== k) { l.k = k; l.className = t.p.water + (t.id === open ? ' on' : ''); l.innerHTML = (t.p.thirsty ? icon('drop') + t.p.thirsty + ' ' : t.p.water === 'watered' ? icon('can') : '') + (mini ? '' : esc(t.p.name)); l.w = l.offsetWidth; l.h = l.offsetHeight; }
-  return l;
-}
-function zoneLabel(name) { const id = 'zone/' + name; let l = labels.get(id); if (!l) { l = document.createElement('span'); l.className = 'zone'; l.textContent = name; $('#labels').append(l); labels.set(id, l); l.w = l.offsetWidth; l.h = l.offsetHeight; } return l; }
-function place(view) {
-  const low = wide.matches ? 60 : 116, high = wide.matches ? 4 : 84, box = [], pad = wide.matches ? [372, document.body.classList.contains('open') ? 488 : 8] : [4, 4], rank = t => (t.id === open || t.id === peeked ? 0 : work.some(r => r.project === t.id) ? .5 : t.p.water === 'thirsty' ? 1 : t.p.water === 'watered' ? 2 : t.p.yellow ? 3 : t.p.stage === 'seed' ? 6 : t.p.state === 'paused' ? 5 : 4);
-  for (const m of forest.crew?.on.values() || []) {       // 機器人站的地方不放別的名字；點它等於點那棵樹
-    if (!m.at || m.kid) continue; const a = forest.project([m.at[0], 0, m.at[1]], view), b = forest.project([m.at[0], 1.7, m.at[1]], view); if (a && b) { const w = view.k / a[2] * 1.7; box.push([a[0] - w / 2, b[1], w, a[1] - b[1], m.r.project]); }
-  }
-  for (const t of [...forest.trees].sort((a, b) => rank(a) - rank(b))) {
-    const mini = !!(view.far && t.id !== peeked && t.p.thirsty), l = label(t, mini);
-    const front = work.some(r => r.project === t.id) ? (t.body < 3 ? 1.6 : 3) : 0, a = forest.cam.yaw * Math.PI / 180, s = forest.project([t.x + Math.sin(a) * front, t.y - .1, t.z + Math.cos(a) * front], view), far = rank(t) > 3 && view.far; let show = s && !far;
-    if (show) { const x = s[0] - l.w/2, y = s[1] + 4; show = x > pad[0] && x + l.w < view.w - pad[1] && y > high && y + l.h < view.h - low && !((view.near || rank(t) > 2) && t.id !== open && t.id !== peeked && forest.covered(s[0], y + l.h/2, s[2], t.id, view)) && !box.some(b => x < b[0] + b[2] + 3 && x + l.w + 3 > b[0] && y < b[1] + b[3] + 2 && y + l.h + 2 > b[1]); if (show) { box.push([x, y, l.w, l.h, t.id]); l.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; } }
-    l.style.visibility = show ? 'visible' : 'hidden'; l.at = show && [s[0], s[1] + 4, mini];
-  }
-  for (const z of forest.zones) {                          // 各區的名字：放在那一區的邊上
-    const l = zoneLabel(z.name);
-    let show = false, x, y;                                // 放不下（出畫面、撞到別的名字）就換一個邊
-    for (const [zx, zz] of z.spots) { const s = forest.project([zx, .4, zz], view); if (!s) continue; x = s[0] - l.w/2; y = s[1] - l.h/2; if (x > pad[0] && x + l.w < view.w - pad[1] && y > high && y + l.h < view.h - low && !box.some(b => x < b[0] + b[2] && x + l.w > b[0] && y < b[1] + b[3] && y + l.h > b[1])) { show = true; box.push([x, y, l.w, l.h]); break; } }
-    if (show) l.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; l.at = show && [x + l.w/2, y]; l.style.visibility = show ? 'visible' : 'hidden';
-  }
-  names = box;
-  for (const [id, l] of labels) if (!id.startsWith('zone/') && !byId(id)) { l.remove(); labels.delete(id); }
-}
-// ---- 還沒算好之前：先放伺服器畫好的圖。名字、水滴用現在的資料，點樹打得開；轉動和縮放等接手後才有 ----
+let names = [];                                             // 每塊名字牌、每個機器人在螢幕的哪裡：點它等於點那棵樹
+// ---- 還沒算好之前：先放伺服器畫好的圖。名字牌已經畫在圖裡，點樹打得開；轉動和縮放等接手後才有 ----
 const viewNow = () => `${innerWidth}x${innerHeight}x${matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'}`;
 let still = null;
 function showStill(s) {
-  if (!s || still || forest?.drawn) return; const k = Math.max(innerWidth / s.w, innerHeight / s.h), ox = (innerWidth - s.w * k) / 2, oy = 0, at = (l, x, y) => { l.style.transform = `translate(${(x * k + ox - l.w / 2).toFixed(1)}px,${(y * k + oy).toFixed(1)}px)`; l.style.visibility = 'visible'; };
+  if (!s || still || forest?.drawn) return; const k = Math.max(innerWidth / s.w, innerHeight / s.h), ox = (innerWidth - s.w * k) / 2, oy = 0;
   still = new Image(); still.id = 'still'; still.alt = ''; still.src = s.url; still.style.cssText = `left:${ox}px;top:${oy}px;width:${s.w * k}px;height:${s.h * k}px`; still.onload = () => still?.classList.add('on'); still.onerror = () => { still?.remove(); }; $('#stage').prepend(still);
-  for (const [id, , , , a] of s.trees || []) { const p = byId(id); if (p && a) at(label({ id, p }, a[2] && !!p.thirsty), a[0], a[1]); }
-  for (const [name, a] of s.zones || []) if (a) at(zoneLabel(name), a[0], a[1]);
   still.onclick = e => { let best = null, near = 1; for (const [id, x, y, r] of s.trees || []) { const d = Math.hypot(e.clientX - x * k - ox, e.clientY - y * k - oy) / (r * k); if (d < near && byId(id)) { near = d; best = id; } } pick(best); };
 }
 const pick = id => wide.matches ? (id && (route.pushed = true), go(id)) : peek(id);
@@ -173,8 +145,8 @@ const takeOver = () => { const s = still; if (!s) return; still = null; $('#stag
 // 伺服器自己開這一頁來畫圖：等畫面定住，連同每棵樹的位置一起交回去
 async function handIn() {
   await new Promise(r => setTimeout(r, 1500)); const image = await new Promise(done => { const old = forest.onFrame; forest.onFrame = v => { old(v); forest.onFrame = old; forest.canvas.toBlob(b => { const f = new FileReader(); f.onload = () => done(f.result); f.readAsDataURL(b); }, 'image/webp', .7); }; forest.wake(); });
-  const v = forest.view(), n = x => Math.round(x * 10) / 10, trees = forest.trees.map(t => { const a = forest.project([t.x, t.body * .5, t.z], v), at = labels.get(t.id)?.at; return [t.id, n(a[0]), n(a[1]), n(Math.max(16, Math.max(t.wide, t.body * .5) * v.k / a[2])), at ? [n(at[0]), n(at[1]), at[2]] : null]; }), zones = forest.zones.map(z => { const at = labels.get('zone/' + z.name)?.at; return [z.name, at ? at.map(n) : null]; });
-  await fetch('/api/still', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forest': '1' }, body: JSON.stringify({ token: snap.token, image, trees, zones }) });
+  const v = forest.view(), n = x => Math.round(x * 10) / 10, trees = forest.trees.map(t => { const a = forest.project([t.x, t.body * .5, t.z], v); return [t.id, n(a[0]), n(a[1]), n(Math.max(16, Math.max(t.wide, t.body * .5) * v.k / a[2])), null]; }), signs = forest.plates(v).map(([x, y, w, h, id]) => [id, n(x + w / 2), n(y + h / 2), n(Math.max(16, w / 2)), null]);
+  await fetch('/api/still', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forest': '1' }, body: JSON.stringify({ token: snap.token, image, trees: [...trees, ...signs], zones: [] }) });
 }
 let peeked = null;
 function peek(id) { peeked = id; const p = id && byId(id), el = $('#peek'); el.hidden = !p; if (p) { el.innerHTML = `<b><span>${esc(p.name)}</span>${badges(p)}</b><small>${p.stage === 'seed' ? '種子・' + esc(p.summary) : `${STAGE[p.stage]}・${STATE[p.state]}・${esc(when(p.updated))}更新`}${sum(p.minutes) ? '・等你的事' + sum(p.minutes) : ''}</small><em>打開</em>`; forest?.select(id); forest?.fly(id); } else if (forest) forest.select(open); }
@@ -183,7 +155,7 @@ function inset() { if (forest) { forest.inset = wide.matches ? [16, open ? 480 :
 function render() {
   if (!data) { $('#summary').textContent = '連不上伺服器。確認它有在跑、這台裝置有開 Tailscale，再重新整理。'; return; }
   renderList(); renderDetail(); inset();
-  const sig = JSON.stringify(data.projects.map(p => [p.id, p.group, p.kind, p.species, p.stage, p.state, p.water, p.yellow, p.leafy, p.releases.length, p.parts]));
+  const sig = JSON.stringify(data.projects.map(p => [p.id, p.group, p.kind, p.species, p.stage, p.state, p.water, p.yellow, p.leafy, p.releases.length, p.parts, p.name, p.thirsty]));
   if (forest?.models && sig !== seen) { seen = sig; forest.build(data.projects); }
   if (forest) forest.select(open || peeked);
 }
@@ -221,8 +193,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 
 $('#legend').innerHTML = `<h2 style="font-size:16px">怎麼看</h2><dl>
-  <dt>樹的大小</dt><dd>做到哪個階段：種子、幼苗、小樹、大樹、結果</dd><dt>葉子多寡</dt><dd>最近 30 天更新得多不多</dd><dt style="color:var(--water)">水滴</dt><dd>在等你驗收、回答或動手</dd><dt>多久</dt><dd>Agent 估的、你要親自花的時間；黃底的一次要 30 分鐘以上</dd><dt style="color:var(--wet)">澆水壺</dt><dd>你澆過水了，等下次開工</dd>
-  <dt style="color:var(--leaf)">黃葉</dt><dd>一片是一個還沒解決的問題</dd><dt style="color:var(--fruit)">果實</dt><dd>一顆是交付過的一版</dd><dt>燈籠</dt><dd>大樹（一個專案管很多東西）底下的一個服務，壞了就不亮</dd><dt>機器人</dt><dd>Agent 正在做這個專案：橘眼睛是 Claude，藍眼睛是 Codex；站在路口的，看不出在做哪一個。旁邊的小機器人是它開的子 Agent，清單上寫成「＋幾個」</dd><dt>積雪</dt><dd>暫停中</dd><dt>樹樁</dt><dd>放棄了</dd></dl><p class="muted" style="margin-top:10px">${matchMedia('(pointer:coarse)').matches ? '點樹，鏡頭會靠過去。一指拖曳轉圈，兩指縮放和移動。' : '點樹或名字，鏡頭會靠過去。拖曳轉圈，滾輪縮放，右鍵或按住 Shift 拖曳可以移動。'}按「看整座森林」回到原位。</p><p class="muted">紙雕做法來自 papercraft（MIT 授權）。</p>`;
+  <dt>樹的大小</dt><dd>做到哪個階段：種子、幼苗、小樹、大樹、結果</dd><dt>葉子多寡</dt><dd>最近 30 天更新得多不多</dd><dt>名字牌</dt><dd>矮的米色牌：現在不用你處理</dd><dt style="color:var(--water)">藍色高牌</dt><dd>在等你驗收、回答或動手，水滴裡是幾件</dd><dt>多久</dt><dd>Agent 估的、你要親自花的時間；黃底的一次要 30 分鐘以上</dd><dt style="color:var(--wet)">綠色高牌</dt><dd>你澆過水了，等下次開工</dd>
+  <dt style="color:var(--leaf)">黃葉</dt><dd>一片是一個還沒解決的問題</dd><dt style="color:var(--fruit)">果實</dt><dd>一顆是交付過的一版</dd><dt>燈籠</dt><dd>大樹（一個專案管很多東西）底下的一個服務，壞了就不亮</dd><dt>機器人</dt><dd>Agent 正在做這個專案：橘眼睛是 Claude，藍眼睛是 Codex。開工時從路盡頭自己的小屋走過去，收工再走回家；留在小屋前的，看不出在做哪一個。旁邊的小機器人是它開的子 Agent，清單上寫成「＋幾個」</dd><dt>腳下的色紙</dt><dd>這棵樹正在施工：橘色是 Claude，藍色是 Codex，各半就是兩個都在</dd><dt>積雪</dt><dd>暫停中</dd><dt>樹樁</dt><dd>放棄了</dd></dl><p class="muted" style="margin-top:10px">${matchMedia('(pointer:coarse)').matches ? '點樹，鏡頭會靠過去。一指拖曳轉圈，兩指縮放和移動。' : '點樹或名字，鏡頭會靠過去。拖曳轉圈，滾輪縮放，右鍵或按住 Shift 拖曳可以移動。'}按「看整座森林」回到原位。</p><p class="muted">紙雕做法來自 papercraft（MIT 授權）。</p>`;
 const hear = on => { localStorage.setItem('forest-sound', on ? '1' : ''); $('#sound').textContent = on ? '紙聲：開' : '紙聲：關'; $('#sound').setAttribute('aria-pressed', !!on); forest?.setSound(on); };
 tab(snap && !wide.matches ? 'forest' : 'water');
 if (!data) await refresh(true); route();
@@ -233,8 +205,8 @@ if (!snap) {
 }
 try {
   const { Forest, fibre } = await import('./scene.js'); document.documentElement.style.setProperty('--fibre', `url(${fibre()})`);
-  forest = new Forest($('#stage'), { onPick: pick, onFrame: v => { if (still) takeOver(); v.far = forest.cam.near < .5 && !wide.matches; v.near = forest.cam.near > .5; place(v); } });
-  forest.nameAt = (x, y) => names.find(b => x > b[0] - 3 && x < b[0] + b[2] + 3 && y > b[1] - 5 && y < b[1] + b[3] + 5)?.[4];
+  forest = new Forest($('#stage'), { onPick: pick, onFrame: v => { if (still) takeOver(); names = forest.plates(v); } });
+  forest.nameAt = (x, y) => names.find(b => x > b[0] - 3 && x < b[0] + b[2] + 3 && y > b[1] - 5 && y < b[1] + b[3] + 5);
   if (snap) { forest.still = { matches: true }; forest.dark = { matches: snap.view.endsWith('dark') }; } forest.instant = !!still;
   forest.work(work);
   window.forest = forest;                                  // 除錯用：在主控台看得到

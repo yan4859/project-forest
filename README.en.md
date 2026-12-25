@@ -12,7 +12,9 @@ The projects in the screenshots are made up; they are the demo data from `tools/
 |---|---|
 | Tree size | Stage: seed (idea only) → sprout → sapling (in development) → tree (usable) → fruiting (released) |
 | Leaves | How active the last 30 days were |
-| Water drop | Waiting for you, with an estimate of how long it will take |
+| Tall blue sign | Waiting for you; the drop shows how many items, the list estimates how long they take |
+| Tall green sign | You have watered it; waiting for the next session |
+| Low cream sign | Project name; nothing for you to do now |
 | Watering can | You answered; an agent will pick it up next time |
 | Yellow leaf | An open problem |
 | Fruit | A release |
@@ -107,7 +109,7 @@ Content-Type: application/json
 {"robots": [{"id": "claude-1a2b3c", "who": "claude", "project": "my-app", "kids": 2}]}
 ```
 
-`id`: lowercase letters, `-`, then 1–40 letters or digits. `project`: an id, or `null` if unknown. `kids`: optional, capped at 20. At most 40 robots.
+`id`: lowercase letters, `-`, then 1–40 letters or digits. `project`: an id, or `null` if unknown (the robot then waits by its cottage). `kids`: optional, capped at 20. At most 40 robots.
 
 ## Optional: faster first view
 

@@ -8,9 +8,12 @@ import { createLife } from 'papercraft/lib/paper-life.js';
 import * as EX from 'papercraft/examples/countryside.js';
 import { createHarness } from 'papercraft/harness.js';
 import { Crew } from './crew.js';
+import { homes, corners, house, ROOM } from './home.js';
+import { Room, line } from './room.js';
+import { place as placeSigns, build as buildSign } from './signs.js';
 
 const hash = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
-const D = P2.draw2, { mix, shade } = P2, PITCH = 47, RAD = Math.PI / 180, UP = new Vector3(0, 1, 0), TREE = [6, 5.5], SEED = [4, 3.8];         // 一棵樹、一顆種子各占多大一格
+const D = P2.draw2, { mix, shade } = P2, PITCH = 47, RAD = Math.PI / 180, UP = new Vector3(0, 1, 0), TREE = [6, 6], SEED = [4, 3.8];         // 一棵樹、一顆種子各占多大一格
 const C = { ground: '#cfd8b4', ink: '#4a3524', trunk: '#93683f', path: '#eee0bf', stone: '#aba692', soil: '#a67c52', snow: '#eef4fa', water: '#2f93cc', can: '#4f8f63', fruit: '#cf4a34', leaf: '#f0b91f' };
 const ZONE = { '家裡': '#efd9a8', '軟體': '#b7d096', '裝置': '#a9cdb6', '研究': '#bcd0d2', '學習': '#e6d98f', '構想': '#e2c49a' };
 const COLUMNS = [['家裡', '軟體', '學習'], ['裝置', '研究', '構想']];                          // 左右兩欄，後面到前面；矮的種子放最前面
@@ -100,8 +103,9 @@ export class Forest {
           const shift = big > 1 || k < 2 ? 0 : (row % 2 ? .2 : -.2);                          // 前後兩排錯開，後面的樹才看得到
           spots.push({ p, x: x0 + (c + big / 2 + shift) * step + (h % 100 / 100 - .5) * .7, z: z + (row + (big > 1 ? 1.25 : .5)) * cd + (h % 77 / 77 - .5) * .6 }); end = Math.max(end, row + (big > 1 ? 2 : 1)); }
         zones.push({ name: g, x0, x1: x0 + W, z0: z, z1: z + end * cd }); z += end * cd + 3.4; } });
-    const mid = Math.max(...zones.map(z => z.z1)) / 2; for (const s of spots) s.z -= mid; for (const z of zones) { z.z0 -= mid; z.z1 -= mid; const cx = (z.x0 + z.x1) / 2; z.spots = [[z.x0 + 2, z.z0 - .8], [cx, z.z0 - .8], [z.x1 - 2, z.z0 - .8], [z.x0 + 2, z.z1 + .8], [cx, z.z1 + .8]]; }
-    return { n, spots, zones, points: spots.flatMap(({ p, x, z }) => { const t = p.kind === 'great' ? 11 : TALL[p.stage] || 1.6, w = t * .4; return [[x - w, 0, z + 1.6], [x + w, 0, z + 1.6], [x, t + (p.water === 'ok' ? 0 : 2.6), z]]; }) };
+    const mid = Math.max(...zones.map(z => z.z1)) / 2; for (const s of spots) s.z -= mid; for (const z of zones) { z.z0 -= mid; z.z1 -= mid; }
+    const back = Math.min(...zones.map(z => z.z0));
+    return { n, spots, zones, homes: homes(back), points: corners(back).concat(spots.flatMap(({ p, x, z }) => { const t = p.kind === 'great' ? 11 : TALL[p.stage] || 1.6, w = t * .4; return [[x - w, 0, z + 1.6], [x + w, 0, z + 1.6], [x, t + (p.water === 'ok' ? 0 : 2.6), z]]; })) };
   }
 
   // ---- 鏡頭 ----
@@ -177,11 +181,22 @@ export class Forest {
     if (p.kind === 'great') stick(i => p.parts[i].ok === false ? 'dark' : 'lantern', p.parts.length, .32, .84, () => ({ scale: .95, turn: (r() - .5) * .16 }));
     stick('apple', Math.min(12, p.releases.length), .32, .8, () => ({ scale: 1, turn: (r() - .5) * .4 }));
     stick('yellow', Math.min(12, p.yellow), .34, .86, () => ({ scale: 1.05, turn: (r() - .5) * 2 }));
-    const sign = p.water === 'thirsty' ? 'drop' : p.water === 'watered' ? 'can' : null, body = top;
-    if (sign) { const sx = crown ? wide * .3 : 0, m = add('stick', sx, 0, -.16); m.scale.set(1, top + .7, 1); add(sign, sx, top + .25, -.1, { scale: sign === 'drop' ? 1 : .95 }); top += 2.4; }
+    const body = top;
     const cam = this.front, yaw = Math.atan2(cam.x - x, cam.z + cam.dist * .68 - z) + (cross ? (hash(p.id) & 1 ? 1 : -1) * (.34 + r() * .12) : (r() - .5) * .3);   // 十字的正面偏一點，看得出兩片
     const h = H.popup(null, null, { node, height: top, x, z, yaw, sway: this.still.matches ? 0 : sway, order: this.order(z) }); if (p.kind === 'great') H.glowing(h.group);
-    return { id: p.id, p, index, x, y: 0, z, top, body, wide, h, sig: this.sign(p, x, z) };
+    this.room.remove('tree/' + p.id); this.room.add('tree/' + p.id, this.room.shape(node, { x, z, yaw }));
+    return { id: p.id, p, index, x, y: 0, z, top, body, wide, shrub: p.kind === 'shrub', h, sig: this.sign(p, x, z) };
+  }
+  // ---- 名字牌：全部重新找一次位置，只換掉有變的 ----
+  clearSigns() { for (const s of this.signs || []) this.dropSign(s); this.signs = []; }
+  dropSign(s) { this.room.remove('sign/' + s.id); if (!s.h) return; s.h.group.traverse(o => { for (const m of [].concat(o.material || [])) { m.map?.dispose(); m.dispose(); } }); this.drop(s.h); }
+  setSigns() {
+    const old = new Map((this.signs || []).map(s => [s.id, s])), first = !old.size; for (const s of old.values()) this.room.remove('sign/' + s.id);
+    const t0 = performance.now(), spots = placeSigns(this); this.placeMs = Math.round(performance.now() - t0); this.signs = spots.filter(s => !s.none).map(s => { const o = old.get(s.id); s.sig = JSON.stringify([s.kind, s.name, s.count, s.x, s.z, s.high, s.q.s]); if (o?.sig === s.sig) { old.delete(s.id); return Object.assign(o, { t: s.t }); }
+      const node = buildSign(this, s.q, s.high); (this.later ||= []).push([s, node]); s.h = this.H.popup(null, null, { node, height: 3, x: s.x, z: s.z, yaw: s.yaw, level: true, order: this.order(s.z) + .4 }); if (!first) this.still.matches ? s.h.reset(1) : this.H.fold(s.h, true, .5); return s; }); this.signMs = Math.round(performance.now() - t0);
+    for (const s of old.values()) { const h = s.h; s.h = null; this.fall(h); }
+    for (const s of this.signs) if (s.t && s.kind !== 'low') s.t.top = Math.max(s.t.body, (s.high + s.q.top) * 1.3);
+    this.dress = this.dress.filter(h => { if (!h.segs || h.segs.every(g => !this.signs.some(s => this.room.all.get('sign/' + s.id)?.some(q => this.room.near(g, q))))) return true; this.room.remove(h.key); this.drop(h); return false; });
   }
   order(z) { return (Math.max(...this.plan.zones.map(q => q.z1)) + 8 - z) / 5; }               // 近的先站起來
   sign(p, x, z) { return JSON.stringify([p.kind, p.species, p.group, p.stage, p.state, p.water, p.yellow, p.leafy, p.releases.length, p.parts.map(q => q.ok), x.toFixed(1), z.toFixed(1)]); }
@@ -190,19 +205,19 @@ export class Forest {
   // ---- 種樹：第一次全部站起來；之後只有變了的那棵摺下去、換新的再站起來 ----
   build(projects) {
     this.projects = projects; if (!projects.length) return;
-    const plan = this.layoutFor(), shape = JSON.stringify([plan.n, plan.zones.map(z => [z.name, z.z0, z.z1])]), first = !this.H;
+    this.room ||= new Room(); const plan = this.layoutFor(), shape = JSON.stringify([plan.n, plan.zones.map(z => [z.name, z.z0, z.z1])]), first = !this.H; let fresh = false;
     if (first) this.start(plan);
     if (shape !== this.shape) {
-      this.shape = shape; this.plan = plan; this.front = this.aim(plan.points); for (const t of this.trees) this.drop(t.h); for (const h of this.dress) this.drop(h); this.trees = []; this.dress = []; this.frame(true);
-      this.ground(); this.trees = plan.spots.map((s, i) => this.tree(s, i)); this.fill(); this.zones = plan.zones; if (first) this.live(); this.rise();
+      this.shape = shape; this.plan = plan; this.front = this.aim(plan.points); for (const t of this.trees) this.drop(t.h); for (const h of [...this.dress, ...this.homes || []]) this.drop(h); this.clearSigns(); this.room = new Room(); this.trees = []; this.dress = []; this.frame(true);
+      this.ground(); this.trees = plan.spots.map((s, i) => this.tree(s, i)); this.homes = plan.homes.map(q => { const h = this.H.popup(null, null, { node: house(this, q), height: 6, x: q.x, z: q.z, yaw: 0, order: this.order(q.z) }); this.H.glowing(h.group); this.room.add('home/' + q.who, [[-3.2, 3.2, 0], [-3.2, 3.2, -2], [-3.2, 3.2, -4.3]].map(([a, b, d]) => line(q.x, q.z + d, 0, a, b, 0, 8)).concat([-3.2, 3.2].map(a => ({ ax: q.x + a, az: q.z + .4, bx: q.x + a, bz: q.z - 4.4, y0: 0, y1: 8 })))); return h; }); fresh = true; this.setSigns(); this.fill(); this.zones = plan.zones; if (first) this.live(); this.rise();
     } else {
       this.plan = plan; const old = new Map(this.trees.map(t => [t.id, t]));
       this.trees = plan.spots.map((s, i) => { const t = old.get(s.p.id); old.delete(s.p.id); if (t && t.sig === this.sign(s.p, s.x, s.z)) return Object.assign(t, { p: s.p, index: i });
         if (t) this.fall(t.h); const n = this.tree(s, i); this.still.matches ? n.h.reset(1) : this.H.fold(n.h, true, t ? .75 : .1); return n; });
       for (const t of old.values()) this.fall(t.h);
-      this.dress = this.dress.filter(h => this.trees.every(t => Math.hypot(t.x - h.x, t.z - h.z) > 1.6) || this.drop(h)); this.frame();
+      this.dress = this.dress.filter(h => this.trees.every(t => Math.hypot(t.x - h.x, t.z - h.z) > 1.6) || this.drop(h)); for (const id of old.keys()) this.room.remove('tree/' + id); this.setSigns(); this.frame();
     }
-    this.crew?.sync(); this.select(this.picked);
+    this.crew?.sync(fresh); this.select(this.picked);
   }
   // 誰正在哪棵樹施工
   work(robots) { this.robots = robots; this.crew?.set(robots); }
@@ -231,7 +246,7 @@ export class Forest {
     const life = this.life = createLife({ scene: H.scene, camera: H.camera, heroHeight: 3.6, seed: 41, wind: [.94, .34] });
     life.fallers({ count: 30, cut: 'leaf', colors: ['#8fae5c', '#b7bb63', '#6f9a63'], size: [.16, .24], land: 9 }); life.flock({ size: 5, height: 3.6, colors: ['#f6f1e6', '#e9e2d4'] }); life.cloudShadows({ count: 3 });
     life.flyers({ count: 7, colors: ['#fff6e0', '#f3cf62', '#ea9a6a'], anchors: this.dress.filter(h => h.name === 'flowers').slice(0, 7).map(h => [h.x, h.z]), roam: 1.4 });
-    for (const h of this.dress) if (h.name === 'cat') life.critter(h.group, { behaviour: 'pet', roam: .8 });
+    for (const h of this.dress) if (h.name === 'cat') life.critter(h.group, { behaviour: 'perch' });                 // 貓坐在路邊，偶爾轉頭；不亂走，免得穿過草叢和機器人
     life.setNight(this.dark.matches ? 1 : 0); life.reset(H.target); H.onStep((t, dt) => life.update(dt, H.target));
   }
   // 燈跟著鏡頭轉：繞到哪一邊看都是同樣的受光面，不會整片背光看不出樹的狀態
@@ -241,6 +256,7 @@ export class Forest {
   tick(step, now) {
     if (this.paused) return; const rush = now < this.busy || this.H.hinges.some(h => h.pending);
     if (!rush && (this.still.matches || now - this.last < 30)) return;                         // 沒人在動時每秒約 30 張就夠，省電
+    if (!rush && this.later?.length) { const [s, node] = this.later.shift(); if (s.h) node.userData.finish(); }
     const gap = now - this.last; this.last = now; step(now); if (!this.drawn) { this.drawn = true; this.canvas.classList.add('ready'); }
     if (rush && gap < 200) { this.pace = (this.pace || 16) * .95 + gap * .05; if (this.pace > 30 && (this.slow || 0) < 2 && now > (this.eased || 4000)) { this.slow = (this.slow || 0) + 1; this.pace = 16; this.eased = now + 3000; const { w, h } = this.H.frame, pr = Math.min(devicePixelRatio, 2) / (1 + this.slow * .5); this.H.renderer.setPixelRatio(pr); this.H.renderer.setSize(w, h, false); this.post.setSize(w, h); } }   // 跟不上就畫粗一點
     this.onFrame?.(this.view());
@@ -250,31 +266,32 @@ export class Forest {
   ground() {
     const H = this.H, before = new Set(H.scene.children); for (const m of this.sheets || []) { m.removeFromParent(); m.material.map?.dispose(); m.geometry.dispose(); }
     const zs = this.plan.zones, z0 = Math.min(...zs.map(z => z.z0)), z1 = Math.max(...zs.map(z => z.z1)), area = (H.bounds.x1 - H.bounds.x0) * (H.bounds.z1 - H.bounds.z0), phone = matchMedia('(pointer:coarse)').matches;
-    const road = P2.pathLine([[7, H.bounds.z1], [1.5, z1 + 5], ...Array.from({ length: 6 }, (_, i) => [i % 2 ? .45 : -.45, z1 + (z0 - z1) * i / 5]), [-3, z0 - 7], [-9, z0 - 18], [-6, H.bounds.z0]]).pts;
+    const road = P2.pathLine([[7, H.bounds.z1], [1.5, z1 + 5], ...Array.from({ length: 6 }, (_, i) => [i % 2 ? .45 : -.45, z1 + (z0 - z1) * i / 5]), [0, z0 - 2.6]]).pts, yard = this.plan.homes.map(({ door: [x, z] }) => P2.pathLine([[0, z0 - 1.2], [x * .55, z0 - 2.9], [x, z + 1.6], [x, z + .1]]).pts);
     H.printGround(({ g, X, Z, rnd, ppu, washes, torn, bandOf, line, drifts }) => {
       washes(['#bfcda0', '#c6d3aa', '#d6dcb8', '#d3d3a8']);
       for (const z of zs) { const w = (z.x1 - z.x0) / 2 + .4, d = (z.z1 - z.z0) / 2 + 1, cx = (z.x0 + z.x1) / 2, cz = (z.z0 + z.z1) / 2, q = hash(z.name) % 7, edge = k => Array.from({ length: 72 }, (_, i) => { const a = i / 72 * 6.2832, c = Math.cos(a), s = Math.sin(a), e = .36, u = 1 + .018 * Math.sin(a * 5 + q) + .012 * Math.sin(a * 11 + q * 2); return [cx + Math.sign(c) * Math.abs(c) ** e * w * k * u, cz + Math.sign(s) * Math.abs(s) ** e * d * k * u]; });
         torn(edge(1.03), '#efe6cb'); torn(edge(1), ZONE[z.name] || '#cfcaa6'); torn(edge(.9), P2.rgba(shade(ZONE[z.name] || '#cfcaa6', .1), .45), 'rgba(0,0,0,0)'); }
-      torn(bandOf(road, 1.35), C.path); line(road, 1.1, P2.rgba('#fbf3dc', .5));
-      for (let k = 0; k < 900; k++) { const [x, z] = road[Math.floor(rnd() * road.length)]; g.fillStyle = P2.rgba(shade(C.path, -.3), .5); g.beginPath(); g.ellipse(X(x + (rnd() - .5) * 2.1), Z(z + (rnd() - .5)), .09 * ppu, .06 * ppu, rnd() * 3, 0, 7); g.fill(); }
+      for (const q of yard) torn(bandOf(q, 1.15), C.path); torn(bandOf(road, 1.35), C.path); for (const q of [road, ...yard]) line(q, 1.1, P2.rgba('#fbf3dc', .5));
+      for (let k = 0; k < 900; k++) { const q = k % 5 ? road : yard[k % 2], [x, z] = q[Math.floor(rnd() * q.length)]; g.fillStyle = P2.rgba(shade(C.path, -.3), .5); g.beginPath(); g.ellipse(X(x + (rnd() - .5) * 2.1), Z(z + (rnd() - .5)), .09 * ppu, .06 * ppu, rnd() * 3, 0, 7); g.fill(); }
       for (const { p, x, z } of this.plan.spots) if (p.stage !== 'seed') { g.fillStyle = P2.rgba(p.state === 'paused' ? '#f5f5ee' : p.water === 'watered' ? '#6f7f4e' : '#8f7a4c', p.state === 'paused' ? .85 : .28); g.beginPath(); g.ellipse(X(x), Z(z), 1.9 * ppu, 1.15 * ppu, 0, 0, 7); g.fill(); }
       drifts((x, y) => { g.strokeStyle = P2.rgba(rnd() < .5 ? '#7b8a52' : '#97a263', .7); g.lineWidth = 1.5; g.beginPath(); g.moveTo(x, y); g.lineTo(x + (rnd() - .5) * 3, y - 5 - rnd() * 5); g.stroke(); });
     }, { ppu: Math.min(22, Math.sqrt((phone ? 1.2e7 : 5e7) / area)) });
-    this.road = road; this.sheets = H.scene.children.filter(o => !before.has(o));
+    this.road = road; this.gate = z0 - 2.4; this.sheets = H.scene.children.filter(o => !before.has(o));
   }
 
   // ---- 點綴：只放草、花、石頭、小丘，不放樹，免得跟專案搞混 ----
   fill() {
-    const H = this.H, r = P2.rng(77), zs = this.plan.zones, inside = (x, z, m) => zs.some(q => x > q.x0 - m && x < q.x1 + m && z > q.z0 - m && z < q.z1 + m), clear = (x, z, m) => this.trees.every(t => Math.hypot(t.x - x, (t.z - z) * 1.1) > m) && this.road.every(q => Math.hypot(q[0] - x, q[1] - z) > 1.9), placed = [];
-    const put = (name, x, z, scale, v = Math.floor(r() * 3), yaw = null) => { const { pts, mats } = this.piece(name, v), h = H.popup(pts, null, { materials: mats, x, z, scale, yaw, order: this.order(z), sway: this.still.matches || name === 'rock' || name === 'hill' ? 0 : .5 }); h.name = name; this.dress.push(h); placed.push([x, z]); return h; };
-    const z0 = Math.min(...zs.map(z => z.z0)), z1 = Math.max(...zs.map(z => z.z1)), X = Math.max(...zs.map(z => z.x1)), side = (x, z) => { const a = Math.atan2(-x, -z); return (Math.abs(a) > Math.PI / 2 ? a - Math.sign(a) * Math.PI : a) * .5; };   // 兩側的斜斜朝裡，從哪邊看都還有一點面
-    for (const [x, z] of [[-X * .62, z0 - 9], [X * .5, z0 - 11], [-X - 13, z0 + 6], [X + 12, z0 + 10], [X + 13, z1 - 12], [-X - 14, z1 - 8], [-X * .5, z1 + 13], [X * .7, z1 + 12]]) { const a = side(x, z); for (let k = 0; k < 3; k++) { const d = (k - 1) * 1.25, w = (k - 1) * .9; put('hill', x + w * Math.cos(a) + d * Math.sin(a), z + d * Math.cos(a) - w * Math.sin(a), 1, k, a); } }
+    const H = this.H, r = P2.rng(77), zs = this.plan.zones, z0 = Math.min(...zs.map(z => z.z0)), inside = (x, z, m) => zs.some(q => x > q.x0 - m && x < q.x1 + m && z > q.z0 - m && z < q.z1 + m), clear = (x, z, m) => this.trees.every(t => Math.hypot(t.x - x, (t.z - z) * 1.1) > m) && this.road.every(q => Math.hypot(q[0] - x, q[1] - z) > 1.9) && (Math.abs(x) > 9 || z > z0 + .8 || z < z0 - ROOM - 5), placed = [];
+    const put = (name, x, z, scale, v = Math.floor(r() * 3), yaw = null) => { const { pts, mats } = this.piece(name, v), key = `dress/${this.dress.length}/${x.toFixed(1)}`, turn = yaw ?? (r() - .5) * .5, segs = this.room.shape({ traverse: f => f({ userData: { card: { outline: pts } }, updateMatrix() {}, parent: null }) }, { x, z, yaw: turn, scale }); if (name !== 'hill' && !this.room.free(segs, .45)) return null; this.room.add(key, segs); const h = H.popup(pts, null, { materials: mats, x, z, scale, yaw: turn, order: this.order(z), sway: this.still.matches || name === 'rock' || name === 'hill' ? 0 : .5 }); h.name = name; h.key = key; h.segs = segs; this.dress.push(h); placed.push([x, z]); return h; };
+    const z1 = Math.max(...zs.map(z => z.z1)), X = Math.max(...zs.map(z => z.x1)), side = (x, z) => { const a = Math.atan2(-x, -z); return (Math.abs(a) > Math.PI / 2 ? a - Math.sign(a) * Math.PI : a) * .5; };   // 兩側的斜斜朝裡，從哪邊看都還有一點面
+    for (const [x, z] of [[-Math.max(X * .62, 13), z0 - 9], [Math.max(X * .5, 13), z0 - 11], [-X - 13, z0 + 6], [X + 12, z0 + 10], [X + 13, z1 - 12], [-X - 14, z1 - 8], [-X * .5, z1 + 13], [X * .7, z1 + 12]]) { const a = side(x, z); for (let k = 0; k < 3; k++) { const d = (k - 1) * 1.25, w = (k - 1) * .9; put('hill', x + w * Math.cos(a) + d * Math.sin(a), z + d * Math.cos(a) - w * Math.sin(a), 1, k, a); } }
     const M = this.R * .42; for (let gz = z0 - M; gz < z1 + M; gz += 3.4) for (let gx = -X - M; gx < X + M; gx += 3.9) {
       const x = gx + (r() - .5) * 2.4, z = gz + (r() - .5) * 2.2, a = r(), size = .8 + r() * .45, lush = .5 + .5 * Math.sin(x * .17 + 1) * Math.sin(z * .15 + 2), out = Math.hypot(Math.max(0, Math.abs(x) - X), Math.max(0, z0 - z, z - z1)) / M; if (this.dress.length > 420 || out > 1) continue;
       if (inside(x, z, .6)) { if (clear(x, z, 2.5) && a < .8) put(a < .45 ? 'tuft' : a < .6 ? 'flowers' : a < .7 ? 'mushroom' : 'rock', x, z, size * (a < .45 || a >= .6 ? .72 : .5)); }
       else if (clear(x, z, 3) && a < (.35 + lush * .6) * (1 - out * .75) && placed.every(q => Math.hypot(q[0] - x, q[1] - z) > 1.7)) put(a < .3 ? 'bush' : a < .45 ? 'tuft' : a < .62 ? 'flowers' : 'rock', x, z, size * 1.15, undefined, side(x, z) + (r() - .5) * .4);
     }
-    this.cats ||= ['#d98a3e', '#8f8172'].map(coat => EX.critter.cat(1.9, { coat })).map(([pts, paint]) => [pts, H.printed(pts, paint, { cross: true })]); [[1.2, .3], [-1, .72]].forEach(([dx, k], i) => { const z = z0 + (z1 - z0) * k, q = this.road.reduce((a, b) => Math.abs(b[1] - z) < Math.abs(a[1] - z) ? b : a), h = H.popup(this.cats[i][0], null, { materials: this.cats[i][1], x: q[0] + dx * .5, z, order: this.order(z) }); h.name = 'cat'; this.dress.push(h); });
+    this.cats ||= ['#d98a3e', '#8f8172'].map(coat => EX.critter.cat(1.9, { coat })).map(([pts, paint]) => [pts, H.printed(pts, paint, { cross: true })]); [[1.2, .3], [-1, .72]].forEach(([dx, k], i) => { const at = z => { const q = this.road.reduce((a, b) => Math.abs(b[1] - z) < Math.abs(a[1] - z) ? b : a); return [q[0] + dx * .9, z]; }, clear = ([x, z]) => !this.signs.some(s => Math.abs(s.x - x) < s.q.w / 2 + 1.6 && z - s.z > -.6 && z - s.z < 2.6) && !this.trees.some(t => Math.abs(t.x - x) < t.wide / 2 + 1 && Math.abs(t.z - z) < 1);
+      const spots = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6].map(d => at(z0 + (z1 - z0) * k + d)), [x, z] = spots.find(clear) || spots[0], h = H.popup(this.cats[i][0], null, { materials: this.cats[i][1], x, z, yaw: 0, order: this.order(z) }), segs = [line(x, z, 0, -1, 1, 0, 2.1)]; for (const o of this.dress.filter(o => o.segs?.some(g => this.room.near(g, segs[0])))) { this.room.remove(o.key); this.drop(o); o.gone = true; } this.dress = this.dress.filter(o => !o.gone); h.name = 'cat'; h.key = 'cat/' + i; h.segs = segs; this.room.add(h.key, segs); this.dress.push(h); });
   }
 
   // 選到的樹腳下：手畫的墨水圈
@@ -299,17 +316,24 @@ export class Forest {
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   }
   hit(e) {                                                                                    // 看螢幕上離樹幹線段多近
-    const x = e.clientX, y = e.clientY, v = this.view(), named = this.nameAt?.(x, y); let best = null, near = 1e9; if (named) return this.trees.find(t => t.id === named);
+    const x = e.clientX, y = e.clientY, v = this.view(), named = this.nameAt?.(x, y); let best = null, near = 1e9; if (named && !(named[6] && this.behind(named[6]))) return this.trees.find(t => t.id === named[4]);
     for (const t of this.trees) { const a = this.project([t.x, 0, t.z], v), c = this.project([t.x, t.top, t.z], v); if (!a || !c) continue;
       const px = v.k / a[2], k = Math.max(0, Math.min(1, ((x - a[0]) * (c[0] - a[0]) + (y - a[1]) * (c[1] - a[1])) / ((c[0] - a[0]) ** 2 + (c[1] - a[1]) ** 2 || 1))), d = Math.hypot(x - a[0] - (c[0] - a[0]) * k, y - a[1] - (c[1] - a[1]) * k), reach = Math.max(14, t.wide * px * .95), score = d / reach + a[2] * .02;
       if (d < reach && score < near) { near = score; best = t; } }                            // 先看點得多準，差不多準才挑比較近的
     return best;
   }
 
+  plates(v) {
+    const out = []; for (const s of this.signs) { if (!s.t) continue; const c = Math.cos(s.yaw), n = Math.sin(s.yaw), b = [s.high + s.q.low, s.high + s.q.top].flatMap(y => [s.q.x0, s.q.x1].map(u => this.project([s.x + u * c, y * 1.3, s.z - u * n], v))); if (b.some(p => !p)) continue; const x = b.map(p => p[0]), y = b.map(p => p[1]); out.push([Math.min(...x), Math.min(...y), Math.max(...x) - Math.min(...x), Math.max(...y) - Math.min(...y), s.t.id, b[0][2], s]); }
+    for (const m of this.crew?.on.values() || []) { if (!m.at || m.kid) continue; const a = this.project([m.at[0], 0, m.at[1]], v), b = this.project([m.at[0], 2.3, m.at[1]], v); if (a && b) { const w = v.k / a[2] * 1.5; out.push([a[0] - w / 2, b[1], w, a[1] - b[1], m.r.project, a[2]]); } }
+    return out.sort((a, b) => a[5] - b[5]);
+  }
+
   view() { const { w, h, fovY } = this.H.frame; return { w, h, k: h / 2 / Math.tan(fovY * Math.PI / 360) }; }
   project(p, v) { const c = this.H.camera, q = this.v3.set(...p).applyMatrix4(c.matrixWorldInverse), z = -q.z; if (z < 1) return null; q.applyMatrix4(c.projectionMatrix); return [(q.x * .5 + .5) * v.w, (.5 - q.y * .5) * v.h, z]; }
   // 螢幕上這一點是不是被比較近的樹擋住（名字用，免得後面的名字浮在前面的樹上）
-  covered(x, y, w, self, v) { return this.trees.some(t => { if (t.id === self || t.body < 3) return false; const a = this.project([t.x, t.body * .6, t.z], v); if (!a || a[2] > w - .6) return false; const k = v.k / a[2]; return Math.abs(x - a[0]) < t.wide * k * .8 && Math.abs(y - a[1]) < t.body * k * .25; }); }
+  // 牌子從現在的鏡頭看，是不是被別的紙擋住了（轉到後面看時會有）
+  behind(s) { const e = this.H.camera.position, y = (s.high + s.q.h / 2) * 1.3, dx = e.x - s.x, dz = e.z - s.z, d = Math.hypot(dx, dz); return !!this.room.ray(s.x, y, s.z, dx / d, dz / d, (e.y - y) / d, Math.min(d, 14), o => o !== 'sign/' + s.id); }
 }
 
 /** 面板用的紙纖維紋：同一張紙，只留很淡的深淺，不影響讀字 */

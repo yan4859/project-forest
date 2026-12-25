@@ -23,7 +23,7 @@ try {
   if (process.env.ACT) await (await import(process.env.ACT)).default({ send, run, wait, size });   // 用真的滑鼠和觸控事件操作
   if (process.env.RUN) { console.log(await run(process.env.RUN)); await wait(2500); }
   if (process.env.RESIZE) { const [a, b] = process.env.RESIZE.split(',').map(Number); [size[0], size[1]] = [a, b]; await send('Emulation.setDeviceMetricsOverride', { width: a, height: b, deviceScaleFactor: 2, mobile: a < 768 }); await wait(4500); console.log(await run('const f=window.forest; return [`一欄 ${f.plan.n} 棵`, f.trees.length, f.H.hinges.length, f.canvas.clientWidth+`x`+f.canvas.clientHeight].join(` `)')); }
-  let box; if (cmd === 'icon') box = await run(`document.querySelectorAll('#side,#bottom,#labels,#tools,#toast,#peek').forEach(e=>e.style.display='none'); ${process.env.ICON || ICON}`), await wait(1500);
+  let box; if (cmd === 'icon') box = await run(`document.querySelectorAll('#side,#bottom,#tools,#toast,#peek').forEach(e=>e.style.display='none'); ${process.env.ICON || ICON}`), await wait(1500);
   if (cmd !== 'fps') for (const [name, px] of cmd === 'icon' ? [[join(out || 'web', 'icon-512.png'), 1], [join(out || 'web', 'icon-192.png'), 192/512]] : [[out, 1/2]]) {
     const s = await send('Page.captureScreenshot', { format: 'png', clip: cmd === 'icon' ? { ...box, scale: px*512/box.width } : { x: 0, y: 0, width: size[0], height: size[1], scale: px } }); writeFileSync(name, Buffer.from(s.data, 'base64')); console.log(name);
   }

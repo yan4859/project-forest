@@ -22,14 +22,11 @@ button,input,textarea{font:inherit;color:inherit} button{cursor:pointer} [hidden
 svg{width:1em;height:1em;fill:currentColor;flex:none} a{color:var(--water)}
 :focus-visible{outline:2px dashed var(--ink);outline-offset:3px}
 h1,h2,h3,p{margin:0} h1,h2,h3{line-height:1.3;text-wrap:balance} h1,#detail h2{font-family:var(--title);font-weight:700}
-#side,#detail,#legend,#peek,#tools button,#bottom,.plain,.go,.water,#labels span,.options button,#detail>header{background-image:var(--fibre,none);background-blend-mode:multiply}
+#side,#detail,#legend,#peek,#tools button,#bottom,.plain,.go,.water,.options button,#detail>header{background-image:var(--fibre,none);background-blend-mode:multiply}
 
 #stage{position:fixed;inset:0} #forest{display:block;cursor:grab;opacity:0} #forest.ready{opacity:1;transition:opacity .4s} #forest:active{cursor:grabbing}
 #still{position:absolute;max-width:none;cursor:default}
-#labels{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-#labels span{position:absolute;left:0;top:0;white-space:nowrap;font-size:12.5px;line-height:1;padding:5px 8px;border-radius:2px 3px 2px 4px;background-color:var(--card);color:var(--ink);box-shadow:var(--cut),2px 3px 2px rgb(60 36 14/.4);display:flex;gap:4px;align-items:center;will-change:transform}
-#labels .thirsty{background-color:var(--water);color:var(--water-ink);font-weight:600} #labels .watered{color:var(--wet)} #labels .zone{background-color:var(--kraft);color:var(--kraft-ink);font:700 16px/1 var(--title);letter-spacing:.14em;padding:7px 9px 7px 12px}
-#labels .on{outline:2.5px solid var(--ink)}
+
 #tools{position:absolute;right:18px;bottom:18px;display:flex;gap:8px} body.open #tools{right:488px}
 #tools button,#peek{border:0;border-radius:3px 4px 3px 5px;padding:9px 16px;background-color:var(--paper);box-shadow:var(--raise)}
 #tools button,.plain,.go,.options button,#peek{transition:transform .08s,box-shadow .08s} :is(#tools button,.plain,.go,.options button,#peek):active:not(:disabled){transform:translate(1px,2px);box-shadow:var(--cut),1px 1px 1px rgb(60 36 14/.45)} #tools button:hover{background:var(--hover)}

@@ -115,7 +115,7 @@ class Site:
         html = html.replace('"./vendor/', f'"{v}vendor/').replace('href="style.css"', f'href="{v}style.css"').replace('src="app.js"', f'src="{v}app.js"')
         found = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
         mark = " 'sha256-%s'" % base64.b64encode(hashlib.sha256(found[1].encode()).digest()).decode() if found else ""
-        early = "".join(f'<link rel="modulepreload" href="{v}{n}">' for n in ("app.js", "scene.js", "crew.js", "vendor/three/three.module.js", "vendor/three/three.core.js",
+        early = "".join(f'<link rel="modulepreload" href="{v}{n}">' for n in ("app.js", "scene.js", "crew.js", "home.js", "room.js", "signs.js", "vendor/three/three.module.js", "vendor/three/three.core.js",
                         *("vendor/papercraft/" + n for n in ("harness.js", "examples/countryside.js", "lib/paperkit-2d.js", "lib/paperkit-3d.js", "lib/paper-life.js", "lib/paper-motion.js", "lib/paper-sound.js"))))
         still = boot.get("still")
         if still:
