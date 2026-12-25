@@ -184,4 +184,4 @@ python3 -W ignore tests/test_forest.py
 - [xikhar/papercraft](https://github.com/xikhar/papercraft)（MIT，commit `d47993e`）：紙的質感、摺紙、燈光、配角的動作全靠它。原檔與授權在 [web/vendor/papercraft](web/vendor/papercraft/)。
 - [three.js](https://threejs.org/) 0.187.0（MIT）：原檔與授權在 [web/vendor/three](web/vendor/three/)。
 
-`web/vendor/` 裡的檔案都沒有改過。其他程式和圖示是這個專案自己的，授權還沒定。
+`web/vendor/` 裡的檔案都沒有改過。其他程式和圖示是這個專案自己的，用 [MIT 授權](LICENSE)。

@@ -131,4 +131,4 @@ python3 -W ignore tests/test_forest.py
 - [xikhar/papercraft](https://github.com/xikhar/papercraft) (MIT, commit `d47993e`): paper, folding, lighting, and character motion. Files and license in [web/vendor/papercraft](web/vendor/papercraft/).
 - [three.js](https://threejs.org/) 0.187.0 (MIT): files and license in [web/vendor/three](web/vendor/three/).
 
-Files in `web/vendor/` are unmodified. The rest is this project's own work; its license has not been decided yet.
+Files in `web/vendor/` are unmodified. The rest is this project's own work, released under the [MIT License](LICENSE).
