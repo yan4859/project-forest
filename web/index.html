@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>專案森林</title>
+<meta name="theme-color" content="#ece1c6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#22283a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="專案森林">
+<link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js", "papercraft/": "./vendor/papercraft/" } }</script>
+</head>
+<body data-tab="water">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-drop" viewBox="0 0 20 20"><path d="M10 1.5C12.8 6 15.6 8.9 15.6 12.6a5.6 5.6 0 0 1-11.2 0C4.4 8.9 7.2 6 10 1.5Z"/></symbol>
+  <symbol id="i-can" viewBox="0 0 20 20"><path d="M5 7h7.5v2.2L17 5.6l1.4 1.5-5.9 6.2V17H5v-2.2C2.7 14.6 1 13.100 1 11.400S2.700 8.200 5 8V7Zm0 2.600c-1.300.2-2.300.9-2.300 1.800S3.700 13 5 13.200V9.600Z"/></symbol>
+  <symbol id="i-leaf" viewBox="0 0 20 20"><path d="M17.500 2.500C9 2.300 3.500 5.500 3.500 11.400c0 1.300.3 2.300.8 3.200L2 17.400 3.300 18.500l2.300-2.700c1 .6 2 .8 3.100.8 6 0 9-6 8.800-14.100Z"/></symbol>
+  <symbol id="i-apple" viewBox="0 0 20 20"><path d="M10.700 5.300c.1-1.700.9-3 2.500-3.800l.8 1.300c-1 .5-1.500 1.300-1.600 2.300 3.200-.4 5.100 1.800 5.100 5 0 4-2.700 8.400-5.200 8.400-1 0-1.400-.5-2.300-.5s-1.400.5-2.300.5c-2.500 0-5.200-4.400-5.200-8.400 0-3.600 2.400-5.800 5.700-4.900.9.2 1.600.3 2.500.1Z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 20 20"><path d="m4.500 3.200 5.500 5.500 5.500-5.500 1.300 1.300-5.500 5.500 5.500 5.500-1.300 1.300-5.500-5.500-5.500 5.500-1.300-1.300L8.700 10 3.200 4.500Z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 20 20"><path d="M12.700 3 14 4.300 8.300 10l5.700 5.700-1.300 1.300-7-7Z"/></symbol>
+  <symbol id="i-robot" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M7 3h6a4 4 0 0 1 4 4v5.500a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4ZM6.500 6.500v6.500h2V6.500Zm5 0v6.500h2V6.500ZM2 7.500v5A1.500 1.500 0 0 1 .5 11V9A1.500 1.500 0 0 1 2 7.500ZM18 7.500A1.500 1.500 0 0 1 19.500 9v2A1.500 1.500 0 0 1 18 12.500Z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 1.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.400Zm0 2a6.2 6.2 0 1 1 0 12.4 6.2 6.2 0 0 1 0-12.400ZM9 5.800h2v3.800l2.7 2.1-1.2 1.600L9 10.600Z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 20 20"><path d="M3 4.500h14v2H3Zm0 4.500h14v2H3Zm0 4.500h14v2H3Z"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 20 20"><path d="M10 1.500 15 8h-2.300l3.800 5.500h-5.400V18H8.900v-4.500H3.500L7.300 8H5Z"/></symbol>
+</svg>
+
+<div id="stage"><div id="labels" aria-hidden="true"></div>
+  <div id="tools"><button id="sound" type="button" aria-pressed="false">紙聲：關</button><button id="whole" type="button">看整座森林</button><button id="help" type="button" aria-expanded="false" aria-controls="legend">怎麼看</button></div>
+  <section id="legend" hidden aria-label="怎麼看這座森林"></section>
+  <button id="peek" type="button" hidden></button>
+  <p id="nothree" hidden></p>
+</div>
+
+<aside id="side">
+  <header><h1>專案森林</h1><p id="summary" aria-live="polite">讀取中…</p></header>
+  <div id="tabs" role="group" aria-label="清單要看什麼"><button type="button" data-list="water">要澆水</button><button type="button" data-list="all">全部專案</button></div>
+  <div id="list"></div>
+</aside>
+
+<main id="detail" hidden tabindex="-1"></main>
+
+<nav id="bottom" aria-label="切換畫面">
+  <button type="button" data-tab="water"><svg><use href="#i-drop"/></svg>要澆水</button>
+  <button type="button" data-tab="forest"><svg><use href="#i-tree"/></svg>森林</button>
+  <button type="button" data-tab="all"><svg><use href="#i-list"/></svg>全部專案</button>
+</nav>
+<div id="toast" role="status" aria-live="polite"></div>
+<!--boot-->
+<script type="module" src="app.js"></script>
+</body>
+</html>

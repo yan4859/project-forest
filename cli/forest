@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""forest：Agent 讀寫「專案森林」的指令。使用者在網頁上看和澆水。
+
+開工：forest show <專案>          先看使用者澆了什麼水（回答）、回報了什麼問題
+收工：forest update <專案> --log "做了什麼" --now "目前狀況" …
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+
+def setting(name: str, default: str) -> str:
+    """環境變數優先，再看專案資料夾裡的 local/settings.env（不進 repo），都沒有就用預設。"""
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        lines = (Path(__file__).resolve().parent.parent / "local/settings.env").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return default
+    found = [x.partition("=")[2].strip().strip("\"'") for x in lines if x.partition("=")[0].strip() == name]
+    return found[-1] if found and found[-1] else default
+
+
+URL = setting("FOREST_URL", "http://127.0.0.1:8813").rstrip("/")
+HOME = Path(os.environ.get("FOREST_HOME", Path.home() / ".local/share/forest"))
+QUEUE, CACHE, GIT_STAMP = HOME / "queue.jsonl", HOME / "state.json", HOME / "git-synced"
+GIT_EVERY = 6 * 3600
+STAGES = {"seed": "種子（只有構想）", "sprout": "幼苗（剛開始）", "sapling": "小樹（開發中）", "tree": "大樹（可以用了）", "fruiting": "結果（已交付、正式版）"}
+STATES = {"active": "進行中", "maintain": "維護中", "paused": "暫停", "stopped": "放棄"}
+KINDS = {"verify": "驗收", "answer": "回答", "do": "動手", "guide": "一步一步跟", "wait": "等東西到"}
+
+
+TIME = re.compile(r"約?\s*(\d+(?:\.\d+)?)\s*(?:[-–~～到]\s*(\d+(?:\.\d+)?))?\s*(分鐘?|小時)\s*(?:[x×*]\s*(\d+)\s*次)?\s*(?:[，,；;]\s*(.+))?", re.S)
+TIME_HELP = "15分、10-20分、1.5小時、20-30分x4次；後面可以加備註，像「30-60分，要連續讀」"
+
+
+def read_time(value: str):
+    """「20-30分x4次，備註」→ 每次幾分鐘、幾次；看不懂回傳 None。"""
+    m = TIME.fullmatch(value.strip())
+    if not m:
+        return None
+    unit = 60 if m[3] == "小時" else 1
+    low = round(float(m[1]) * unit)
+    return {"low": low, "high": round(float(m[2]) * unit) if m[2] else low, "times": int(m[4] or 1), "note": (m[5] or "").strip()}
+
+
+def span(low: int, high: int) -> str:
+    """跟網頁的寫法一樣：20 分鐘以內照講，再上去取到 5 分鐘，約 90 分鐘以上講小時（取到半小時）。"""
+    one = lambda n: (n if n <= 20 else int(n / 5 + .5) * 5, "分鐘") if n < 88 else (int(n / 30 + .5) / 2, "小時")
+    (a, ua), (b, ub) = one(low), one(high)
+    return f"{b:g} {ub}" if (a, ua) == (b, ub) else f"{a:g}–{b:g} {ub}" if ua == ub else f"{a:g} {ua}–{b:g} {ub}"
+
+
+def say_time(t) -> str:
+    if not t:
+        return ""
+    each = f"，分 {t['times']} 次、每次 {span(t['low'], t['high'])}" if t["times"] > 1 else ""
+    return f"約 {span(t['low'] * t['times'], t['high'] * t['times'])}{each}" + (f"，{t['note']}" if t["note"] else "")
+
+
+def take_time(value: str):
+    """最後一段如果是時間就拿出來：回傳（剩下的字, 時間）。"""
+    head, sep, tail = value.rpartition("::")
+    t = read_time(tail) if sep else None
+    return (head, t) if t else (value, None)
+
+
+class Offline(Exception):
+    pass
+
+
+def call(path: str, body=None):
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+    req = urllib.request.Request(URL + path, data, {"Content-Type": "application/json", "X-Forest": "1"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=8) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            message = json.load(e)["error"]
+        except Exception:
+            message = f"伺服器回 {e.code}"
+        sys.exit(f"錯誤：{message}")
+    except (OSError, ValueError) as e:
+        raise Offline(str(e))
+
+
+def flush() -> None:
+    """把離線時排隊的動作照順序補送。伺服器認得動作編號，重送不會做兩次。"""
+    if not QUEUE.exists():
+        return
+    ops = [json.loads(x) for x in QUEUE.read_text(encoding="utf-8").splitlines() if x.strip()]
+    if ops:
+        for op, r in zip(ops, call("/api/ops", ops)):
+            if "error" in r:
+                print(f"補送失敗：{op['op']} {op.get('project')}：{r['error']}", file=sys.stderr)
+                with open(HOME / "rejected.jsonl", "a", encoding="utf-8") as f:
+                    f.write(json.dumps({**op, "error": r["error"]}, ensure_ascii=False) + "\n")
+        print(f"（補送了先前離線時排隊的 {len(ops)} 個動作）", file=sys.stderr)
+    try:
+        QUEUE.unlink()
+    except OSError:                                          # 沙盒裡刪不掉：伺服器認得編號，下次重送也不會重複
+        pass
+
+
+def state():
+    """回傳（資料, 是不是離線的舊資料）。"""
+    HOME.mkdir(parents=True, exist_ok=True)
+    try:
+        flush()
+        s = call("/api/state")
+        try:
+            tmp = CACHE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(CACHE)
+        except OSError:                                      # 沙盒不給寫：少一份離線備用而已
+            pass
+        return s, False
+    except Offline:
+        if CACHE.exists():
+            return json.loads(CACHE.read_text(encoding="utf-8")), True
+        sys.exit(f"連不上 {URL}，這台電腦也還沒有存過資料")
+
+
+def send(ops: list) -> list:
+    HOME.mkdir(parents=True, exist_ok=True)
+    for op in ops:
+        op.setdefault("id", uuid.uuid4().hex)
+        op.setdefault("at", time.strftime("%Y-%m-%dT%H:%M"))
+    try:
+        flush()
+        results = call("/api/ops", ops)
+    except Offline:
+        try:
+            with open(QUEUE, "a", encoding="utf-8") as f:
+                f.writelines(json.dumps(op, ensure_ascii=False) + "\n" for op in ops)
+        except OSError:
+            sys.exit(f"沒有存到：連不上 {URL}，也不能寫 {QUEUE}。多半是在沙盒裡，請用沙盒外的權限再跑一次同樣的指令")
+        print(f"連不上 {URL}：{len(ops)} 個動作先存在這台電腦，下次執行 forest 會自動補送")
+        return []
+    bad = 0
+    for op, r in zip(ops, results):
+        if "error" in r:
+            bad += 1
+            print(f"✗ {op['op']}：{r['error']}", file=sys.stderr)
+        elif op["op"] != "git.set":
+            print(f"✓ {op['op']}" + (f" → {r['item']}" if r.get("item") else ""))
+    if bad:
+        sys.exit(1)
+    return results
+
+
+def pick(s: dict, key: str) -> dict:
+    low = key.strip().lower()
+    for p in s["projects"]:
+        if low in [p["id"], p["name"].lower()] + [a.lower() for a in p.get("aliases", [])]:
+            return p
+    here = Path(os.path.realpath(os.path.expanduser(key))) if key in (".",) or "/" in key else None
+    if here:
+        best = None
+        for p in s["projects"]:
+            if p["path"]:
+                root = Path(os.path.realpath(os.path.expanduser(p["path"])))
+                if (here == root or root in here.parents) and (best is None or len(str(root)) > best[0]):
+                    best = (len(str(root)), p)
+        if best:
+            return best[1]
+    near = [p["id"] for p in s["projects"] if low in p["id"] or low in p["name"].lower()]
+    sys.exit(f"沒有「{key}」這個專案" + (f"；是不是 {'、'.join(near[:6])}？" if near else "；用 forest list 看全部"))
+
+
+# ---- Git ----
+def git(path: str, *args) -> str:
+    r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=20,
+                       env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip())
+    return r.stdout.strip("\n")
+
+
+def git_info(path: str):
+    """這個資料夾的 Git 概況；專案如果是大 repo 裡的一個子資料夾，只算那個資料夾的 commit。"""
+    path = os.path.realpath(os.path.expanduser(path))
+    if not os.path.isdir(path):
+        return None
+    try:
+        git(path, "rev-parse", "--verify", "HEAD")
+        where = ["--", "."] if git(path, "rev-parse", "--show-prefix") else []
+        lines = [x.split("\t", 2) for x in git(path, "log", "-8", "--format=%h%x09%cs%x09%s", *where).splitlines()]
+        return {"branch": git(path, "branch", "--show-current") or "（不在分支上）",
+                "commits": int(git(path, "rev-list", "--count", "HEAD", *where)),
+                "commits_30d": int(git(path, "rev-list", "--count", "--since=30.days", "HEAD", *where)),
+                "dirty": len(git(path, "status", "--porcelain", *where).splitlines()),
+                "tags": git(path, "tag", "--sort=-creatordate").splitlines()[:6] if not where else [],
+                "remote": bool(git(path, "remote")),
+                "recent": [{"hash": h, "at": d, "text": t[:160]} for h, d, t in lines]}
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def sync_git(projects: list, force: bool = False) -> int:
+    if not force and GIT_STAMP.exists() and time.time() - GIT_STAMP.stat().st_mtime < GIT_EVERY:
+        return 0
+    todo = [p for p in projects if p["path"]]
+    with ThreadPoolExecutor(8) as pool:
+        infos = list(pool.map(lambda p: git_info(p["path"]), todo))
+    ops = []
+    for p, info in zip(todo, infos):
+        old = {k: v for k, v in (p.get("git") or {}).items() if k != "synced"} or None
+        if info != old:
+            ops.append({"op": "git.set", "project": p["id"], "git": info, "id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%dT%H:%M")})
+    if ops:
+        call("/api/ops", ops)
+    GIT_STAMP.touch()
+    return len(ops)
+
+
+# ---- 指令 ----
+def cmd_list(a):
+    s, old = state()
+    if old:
+        print(f"（連不上 {URL}，這是 {s['at']} 存的舊資料。在沙盒裡的話，請用沙盒外的權限再跑一次）")
+    ps = sorted(s["projects"], key=lambda p: (-(p["water"] == "watered"), -p["thirsty"], p["group"], p["id"]))
+    if a.water:
+        ps = [p for p in ps if p["thirsty"] or p["watered"]]
+    for p in ps:
+        marks = (f" 已澆水{p['watered']}" if p["watered"] else "") + (f" 等他{p['thirsty']}" if p["thirsty"] else "") + (f"（約 {span(p['minutes']['low'], p['minutes']['high'])}）" if p.get("minutes", {}).get("high") else "") + (f" 黃葉{p['yellow']}" if p["yellow"] else "")
+        print(f"{p['id']:20} {p['name']}｜{STAGES[p['stage']][:2]}・{STATES[p['state']]}{marks}")
+
+
+def cmd_show(a):
+    s, old = state()
+    p = pick(s, a.project)
+    if a.json:
+        return print(json.dumps(p, ensure_ascii=False, indent=1))
+    if old:
+        print(f"（連不上 {URL}，這是 {s['at']} 存的舊資料。在沙盒裡的話，請用沙盒外的權限再跑一次）")
+    print(f"# {p['name']}（{p['id']}）｜{STAGES[p['stage']]}・{STATES[p['state']]}｜等級 {p['tier']}")
+    print(p["summary"])
+    if p["path"]:
+        print(f"位置：{p['path']}" + (f"｜先讀：{p['read_first']}" if p["read_first"] else ""))
+    done = [w for w in p["waters"] if w["status"] == "watered"]
+    if done:
+        print("\n## 使用者已經澆水，先處理這些（處理完用 --used 編號）")
+        for w in done:
+            print(f"- [{w['id']}] {w['title']}\n  他的回答（{w['watered']}）：{w['answer']}")
+    bad = [i for i in p["issues"] if i["status"] == "open"]
+    if bad:
+        print("\n## 黃葉：還沒解決的問題（修好用 --fixed '編號::怎麼修的'）")
+        for i in bad:
+            print(f"- [{i['id']}] {i['by']}回報 {i['at'][:10]}：{i['text']}")
+    wait = [w for w in p["waters"] if w["status"] == "open"]
+    if wait:
+        print("\n## 還在等使用者（不要再問一次；不需要了用 --withdraw 編號）")
+        for w in wait:
+            late = "" if w["kind"] == "wait" else "｜沒估時間，用 --time 補"
+            print(f"- [{w['id']}]（{KINDS[w['kind']]}）{w['title']}" + (f"｜{say_time(w['time'])}" if w.get("time") else late))
+    print(f"\n## 目前狀況\n{p['now'] or '（沒寫）'}")
+    print("\n## 工作計畫")
+    for x in p["plan"]:
+        if x["status"] != "done" or a.all:
+            print(f"- [{x['id']}] {dict(todo='接下來', doing='進行中', done='完成')[x['status']]}：{x['text']}" + (f"｜要他{say_time(x['time'])}" if x.get("time") else ""))
+    n = sum(x["status"] == "done" for x in p["plan"])
+    if n and not a.all:
+        print(f"（另有 {n} 步已完成，加 --all 看）")
+    if p["log"]:
+        print("\n## 最近更新")
+        for x in p["log"][:20 if a.all else 5]:
+            print(f"- {x['at'][:10]} {x['text']}")
+    if not old:
+        try:
+            sync_git(s["projects"])
+        except (Offline, SystemExit):
+            pass
+
+
+def two(value: str, what: str):
+    head, sep, tail = value.partition("::")
+    if not sep or not head.strip() or not tail.strip():
+        sys.exit(f"{what} 的寫法是「前半::後半」，你給的是：{value}")
+    return head.strip(), tail.strip()
+
+
+def cmd_update(a):
+    s, _ = state()
+    p = pick(s, a.project)
+    pid, ops = p["id"], []
+    add = lambda op, **kw: ops.append({"op": op, "project": pid, **kw})
+    fields = {k: getattr(a, k) for k in ("now", "stage", "state", "summary", "tier", "path", "read_first") if getattr(a, k) is not None}
+    if fields:
+        add("project.set", fields=fields)
+    for x in a.used:
+        add("water.used", item=x)
+    for x in a.fixed:
+        head, _, fix = x.partition("::")
+        add("issue.fix", item=head.strip(), fix=fix.strip())
+    for x in a.done:
+        add("plan.set", item=x, status="done")
+    for x in a.doing:
+        add("plan.set", item=x, status="doing")
+    for x in a.drop:
+        add("plan.remove", item=x)
+    for x in a.plan:
+        words, t = take_time(x)
+        add("plan.add", text=words, time=t)
+    for kind in KINDS:
+        for x in getattr(a, "ask_" + kind):
+            x, t = take_time(x)
+            title, _, rest = x.partition("::")
+            detail, _, options = rest.partition("::")
+            add("water.ask", kind=kind, title=title.strip(), detail=detail.strip(),
+                options=[o.strip() for o in options.split("|") if o.strip()], time=t)
+    for x in a.time:
+        item, _, value = x.partition("=")
+        t = read_time(value)
+        if not t:
+            sys.exit(f"--time 看不懂「{x}」。寫法是「編號=時間」，時間像：{TIME_HELP}")
+        add("time.set", item=item.strip(), time=t)
+    for x in a.withdraw:
+        add("water.withdraw", item=x)
+    for x in a.issue:
+        add("issue.add", text=x)
+    for x in a.release:
+        version, notes = two(x, "--release")
+        add("release.add", version=version, notes=notes)
+    for x in a.log:
+        add("log.add", text=x)
+    if not ops:
+        sys.exit("沒有要更新的內容；forest update -h 看用法")
+    if p["path"]:
+        info = git_info(p["path"])
+        if info:
+            add("git.set", git=info)
+    results = send(ops)
+    late = [(op, r) for op, r in zip(ops, results) if op["op"] == "water.ask" and op["kind"] != "wait" and not op["time"]]
+    if late:
+        print("\n還差一步：這幾件沒寫要花他多久，他沒辦法安排。估一下再補：\n  forest update " + pid
+              + "".join(f' --time "{r["item"]}=…分"' for _, r in late) + f"\n時間寫法：{TIME_HELP}", file=sys.stderr)
+
+
+def cmd_new(a):
+    fields = {k: v for k, v in (("name", a.name), ("group", a.group), ("tier", a.tier), ("stage", a.stage),
+                                ("summary", a.summary), ("path", a.path), ("read_first", a.read_first)) if v}
+    send([{"op": "project.new", "project": a.project, "fields": fields}])
+
+
+def cmd_sync(a):
+    s, old = state()
+    if old:
+        sys.exit(f"連不上 {URL}")
+    print(f"Git 資料更新了 {sync_git(s['projects'], True)} 個專案")
+
+
+def cmd_apply(a):
+    ops = json.loads(Path(a.file).read_text(encoding="utf-8"))
+    send(ops)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="forest", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="指令")
+    c = sub.add_parser("list", help="全部專案一行一個"); c.add_argument("--water", action="store_true", help="只看等他的、已澆水的"); c.set_defaults(f=cmd_list)
+    c = sub.add_parser("show", help="開工前看一個專案（代號、名稱，或 . ＝目前資料夾）"); c.add_argument("project"); c.add_argument("--all", action="store_true"); c.add_argument("--json", action="store_true"); c.set_defaults(f=cmd_show)
+    c = sub.add_parser("update", help="收工時更新", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""例子：
+  forest update birdsong --used w3 --done p4 --log "修好雨聲誤判" --now "0.3.2 等他更新" \\
+    --release "0.3.2::下雨天也認得出鳥叫" \\
+    --ask-verify "在手機上按更新::打開 App 按藍條；正常會重開並顯示 0.3.2::正常|不正常"
+標題寫他要做的事，說明寫怎麼做、正常會看到什麼；選項用 | 分開。
+
+最後一段寫要花他多久：15分、10-20分、1.5小時、20-30分x4次，後面可以加「，備註」。
+  --ask-verify "讀一章看看::…::可以|要改::40-60分，要連續讀"
+  --ask-guide "一起定規格::還有 14 題要談，每題附建議::20-30分x4次"
+  --plan "做完後請他實機走一遍::1小時"（計畫裡要他參與的步驟才寫；你自己做的不用）
+只算他要親自花的時間：找東西、操作、看、想、寫回答都算；等機器跑、等到貨不算，寫在備註。
+寧可給範圍，不要只給最順利的情況。要長時間專心的、要來回談的一定要寫。做到一半發現估錯，用 --time 改。""")
+    c.add_argument("project")
+    for name, h in (("now", "目前狀況（整段取代）"), ("summary", "這是什麼"), ("tier", "等級"), ("path", "資料夾"), ("read-first", "續談先讀")):
+        c.add_argument("--" + name, help=h)
+    c.add_argument("--stage", choices=list(STAGES), help="；".join(f"{k}＝{v}" for k, v in STAGES.items()))
+    c.add_argument("--state", choices=list(STATES), help="；".join(f"{k}＝{v}" for k, v in STATES.items()))
+    for name, h in (("log", "更新記錄，一句講做了什麼"), ("plan", "新增一個接下來的步驟"), ("done", "步驟完成（編號）"), ("doing", "步驟開始做（編號）"), ("drop", "刪掉步驟（編號）"),
+                    ("ask-verify", "請他驗收：標題::怎麼看、正常的樣子::選項|選項"), ("ask-answer", "請他回答：標題::說明::選項|選項"), ("ask-do", "請他動手：標題::步驟"), ("ask-guide", "細節還沒定、要他一步一步跟：標題::要談什麼::幾分x幾次"), ("time", "補上或改要花他多久：編號=時間"),
+                    ("ask-wait", "等東西到：標題::到了之後要做什麼"), ("used", "他的回答處理完了（編號）"), ("withdraw", "收回不用問的事（編號）"),
+                    ("issue", "發現問題（長黃葉）"), ("fixed", "問題修好：編號::怎麼修的"), ("release", "交付一版（結果實）：版本::改了什麼")):
+        c.add_argument("--" + name, action="append", default=[], metavar="…", help=h)
+    c.set_defaults(f=cmd_update)
+    c = sub.add_parser("new", help="種一棵新的樹"); c.add_argument("project", help="代號：小寫英文、數字、-"); c.add_argument("--name", required=True)
+    for n in ("group", "tier", "summary", "path", "read-first"):
+        c.add_argument("--" + n)
+    c.add_argument("--stage", choices=list(STAGES), default="sprout"); c.set_defaults(f=cmd_new)
+    c = sub.add_parser("sync", help="重新抓全部專案的 Git 資料"); c.set_defaults(f=cmd_sync)
+    c = sub.add_parser("apply", help="一次送一個 JSON 檔裡的多個動作"); c.add_argument("file"); c.set_defaults(f=cmd_apply)
+    a = ap.parse_args()
+    try:
+        a.f(a)
+    except Offline as e:
+        sys.exit(f"連不上 {URL}：{e}")
+
+
+if __name__ == "__main__":
+    main()

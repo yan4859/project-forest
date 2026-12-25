@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""專案森林的網頁伺服器。只收本機和 Tailscale 的連線，只用標準庫。
+
+在這台電腦直接跑：python3 server/forest-server，再開 http://localhost:8813/
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import gzip
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import signal
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from still import CHROME, Stills, parse  # noqa: E402
+from store import ForestError, Store  # noqa: E402
+
+# 只收這些來源：Tailscale 發的位址（IPv4、IPv6）和本機。沒有帳號密碼，所以不要放寬成整個區網或網際網路。
+NETWORKS = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "fd7a:115c:a1e0::/48", "127.0.0.0/8", "::1/128")]
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".json": "application/json", ".bin": "application/octet-stream", ".png": "image/png", ".webp": "image/webp", ".webmanifest": "application/manifest+json"}
+MAX_BODY = 512 * 1024
+MAX_STILL = 8 * 1024 * 1024
+FOREVER = "public, max-age=31536000, immutable"      # 網址裡有版本指紋的檔案，瀏覽器不用再回來問
+WORK_TTL = 30             # 這麼多秒沒人回報，就當作沒有 Agent 在施工（那台電腦睡著、關機）
+NAMES = {"localhost"}     # 網址列可以用的主機名；--name 會加進來
+
+
+def allowed_ip(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address.split("%")[0])
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return any(ip in n for n in NETWORKS)
+
+
+def allowed_host(host: str) -> bool:
+    """擋掉別的網站把自己的網域指到這台來讀資料（DNS rebinding）。"""
+    name = re.sub(r":\d+$", "", host or "").strip("[]").lower()
+    return name in NAMES or name.endswith(".ts.net") or allowed_ip(name)
+
+
+class Work:
+    """現在誰在哪棵樹施工。由 tools/crew.py 這類程式回報；只放記憶體，不寫檔、不算專案更新。"""
+
+    def __init__(self, ttl: float = WORK_TTL):
+        self.ttl, self.robots, self.at, self.lock = ttl, [], 0.0, threading.Lock()
+
+    def set(self, body, known) -> int:
+        rows = body.get("robots") if isinstance(body, dict) else None
+        if not isinstance(rows, list) or len(rows) > 40:
+            raise ForestError("robots 要是清單，最多 40 個")
+        out = []
+        for r in rows:
+            if not isinstance(r, dict) or r.get("who") not in ("claude", "codex") or not re.fullmatch(r"[a-z]+-[0-9a-zA-Z]{1,40}", str(r.get("id"))):
+                raise ForestError("機器人要有 id 和 who（claude 或 codex）")
+            out.append({"id": r["id"], "who": r["who"], "project": r.get("project") if r.get("project") in known else None,
+                        "kids": min(20, r["kids"]) if type(r.get("kids")) is int and r["kids"] > 0 else 0})
+        with self.lock:
+            self.robots, self.at = out, time.monotonic()
+        return len(out)
+
+    def now(self) -> list:
+        with self.lock:
+            return self.robots if self.robots and time.monotonic() - self.at < self.ttl else []
+
+
+class Site:
+    """網頁檔案。內容合起來算一個版本指紋，放進網址；改了檔案，網址就跟著換。"""
+
+    def __init__(self, web: Path):
+        self.web, self.stamp, self.version, self.cache, self.lock = web, None, "", {}, threading.Lock()
+        self.check()
+
+    def check(self) -> str:
+        files = sorted(p for p in self.web.rglob("*") if p.is_file() and p.suffix in TYPES)
+        stamp = [(str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in files]
+        with self.lock:
+            if stamp != self.stamp:
+                h = hashlib.sha1()
+                for p in files:
+                    h.update(p.read_bytes())
+                self.stamp, self.version, self.cache = stamp, h.hexdigest()[:12], {}
+            return self.version
+
+    def get(self, name: str, zipped: bool):
+        """回傳 (內容, 是不是壓縮過)。壓過的留著，不用每次重壓。"""
+        path = (self.web / name).resolve()
+        if self.web not in path.parents or not path.is_file() or path.suffix not in TYPES:
+            raise ForestError("沒有這個網頁", 404)
+        zipped = zipped and path.suffix != ".png"
+        key = (name, zipped)
+        if key not in self.cache:
+            data = path.read_bytes()
+            self.cache[key] = gzip.compress(data, 9) if zipped else data
+        return self.cache[key], zipped, TYPES[path.suffix]
+
+    def page(self, boot: dict):
+        """首頁：把現在的資料直接放進去，程式檔提早一起下載，不用一層一層問。回傳 (網頁, importmap 的指紋)。"""
+        v = f"/v/{self.check()}/"
+        html = (self.web / "index.html").read_text(encoding="utf-8")
+        html = html.replace('"./vendor/', f'"{v}vendor/').replace('href="style.css"', f'href="{v}style.css"').replace('src="app.js"', f'src="{v}app.js"')
+        found = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
+        mark = " 'sha256-%s'" % base64.b64encode(hashlib.sha256(found[1].encode()).digest()).decode() if found else ""
+        early = "".join(f'<link rel="modulepreload" href="{v}{n}">' for n in ("app.js", "scene.js", "crew.js", "vendor/three/three.module.js", "vendor/three/three.core.js",
+                        *("vendor/papercraft/" + n for n in ("harness.js", "examples/countryside.js", "lib/paperkit-2d.js", "lib/paperkit-3d.js", "lib/paper-life.js", "lib/paper-motion.js", "lib/paper-sound.js"))))
+        still = boot.get("still")
+        if still:
+            early = f'<link rel="preload" as="image" href="{still["url"]}" fetchpriority="high">' + early
+        data = json.dumps(boot, ensure_ascii=False).replace("<", "\\u003c")
+        return html.replace("</head>", early + "</head>", 1).replace("<!--boot-->", f'<script type="application/json" id="boot">{data}</script>', 1).encode(), mark
+
+
+class Handler(BaseHTTPRequestHandler):
+    store: Store
+    work = Work()
+    site: Site
+    stills = None
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def zips(self) -> bool:
+        return "gzip" in self.headers.get("Accept-Encoding", "")
+
+    def send(self, status: int, body: bytes, kind: str, extra=None, mark="") -> None:
+        headers = {"Content-Type": kind, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+                   "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+                   "Content-Security-Policy": f"default-src 'self'; script-src 'self'{mark}; style-src 'self' 'unsafe-inline'; img-src 'self' data:"}
+        headers.update(extra or {})
+        if len(body) > 1000 and self.zips() and not kind.startswith("image/") and "Content-Encoding" not in headers:
+            body = gzip.compress(body, 5)
+            headers["Content-Encoding"] = "gzip"
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def json(self, status: int, value) -> None:
+        self.send(status, json.dumps(value, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def file(self, name: str, version: str = "") -> None:
+        data, zipped, kind = self.site.get(name, self.zips())
+        extra = {"Content-Encoding": "gzip"} if zipped else {}
+        if version and version == self.site.version:
+            return self.send(200, data, kind, {**extra, "Cache-Control": FOREVER})
+        tag = '"' + hashlib.sha1(data).hexdigest()[:16] + '"'
+        if self.headers.get("If-None-Match") == tag:
+            self.send_response(304)
+            self.send_header("ETag", tag)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send(200, data, kind, {**extra, "ETag": tag})
+
+    def home(self) -> None:
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        job = self.stills.job if "snap" in q else None
+        if job and q.get("token") == [job["token"]]:           # 自己在畫圖：不放現成的圖和機器人，也准許外框頁包住它
+            body, mark = self.site.page({"state": self.store.state(), "work": [], "snap": {"view": job["view"], "token": job["token"]}})
+            return self.send(200, body, TYPES[".html"], {"X-Frame-Options": "SAMEORIGIN"}, mark)
+        m = re.search(r"(?:^|;\s*)view=([0-9a-z]+)", self.headers.get("Cookie", ""))
+        body, mark = self.site.page({"state": self.store.state(), "work": self.work.now(), "still": self.stills.find(m and m[1])})
+        self.send(200, body, TYPES[".html"], {"Vary": "Cookie, Accept-Encoding"}, mark)
+
+    def snap(self) -> None:
+        """外框頁：沒有畫面的 Chrome 開不出手機那麼窄的視窗，所以用框把畫面固定成要的大小。"""
+        job, q = self.stills.job, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        if not job or q.get("token") != [job["token"]]:
+            raise ForestError("現在沒有在畫圖", 404)
+        v = parse(job["view"])
+        self.send(200, f'<!doctype html><title>畫圖</title><body style="margin:0"><iframe src="/?snap=1&token={job["token"]}" style="border:0;width:{v["w"]}px;height:{v["h"]}px"></iframe>'.encode(), TYPES[".html"])
+
+    def health(self) -> dict:
+        ps = self.store.state()["projects"]
+        thirsty = [p for p in ps if p["thirsty"]]
+        n = sum(p["thirsty"] for p in thirsty)
+        alert = {"severity": "notice", "text": f"{len(thirsty)} 棵樹要澆水，共 {n} 件事等你",
+                 "detail": "、".join(p["name"] for p in thirsty[:6])} if n else None
+        return {"ok": True, "projects": len(ps), "alert": alert}
+
+    def route(self) -> None:
+        try:
+            if not allowed_ip(self.client_address[0]):
+                raise ForestError("只收本機和 Tailscale 的連線", 403)
+            if not allowed_host(self.headers.get("Host", "")):
+                raise ForestError("不認得這個主機名；要用它連線，啟動伺服器時加 --name 主機名", 403)
+            path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+            if self.command in ("GET", "HEAD"):
+                if path == "/api/state":
+                    return self.json(200, self.store.state())
+                if path == "/api/rev":
+                    return self.json(200, {"rev": self.store.meta["rev"], "work": self.work.now()})
+                if path == "/health":
+                    return self.json(200, self.health())
+                if path in ("/", "/index.html"):
+                    return self.home()
+                if path == "/snap":
+                    return self.snap()
+                m = re.fullmatch(r"/still/(\d+x\d+x[a-z]+\.webp)", path)
+                if m:
+                    data = self.stills.file(m[1])
+                    if data is None:
+                        raise ForestError("沒有這張圖", 404)
+                    return self.send(200, data, "image/webp", {"Cache-Control": FOREVER})
+                m = re.fullmatch(r"/v/([0-9a-f]{12})/(.+)", path)
+                return self.file(m[2], m[1]) if m else self.file(path.lstrip("/"))
+            # 寫入：別的網頁沒辦法不經同意就帶這個標頭
+            if self.headers.get("X-Forest") != "1":
+                self.close_connection = True         # 內容沒讀，不能讓它被當成下一個請求
+                raise ForestError("少了 X-Forest 標頭", 403)
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > (MAX_STILL if path == "/api/still" else MAX_BODY):
+                self.close_connection = True
+                for _ in range(min(length, 8 * MAX_BODY) // 65536 + 1):      # 先收掉再回答，不然對方只看到斷線、看不到原因
+                    if not self.rfile.read(min(65536, length)):
+                        break
+                    length = max(0, length - 65536)
+                raise ForestError("內容太大", 413)
+            try:
+                body = json.loads(self.rfile.read(length) or b"null")
+            except ValueError:
+                raise ForestError("不是正確的 JSON")
+            if path == "/api/view":              # 這台裝置的畫面多大；有現成的圖就給它
+                view = body.get("view") if isinstance(body, dict) else None
+                self.stills.seen(view)
+                return self.json(200, {"still": self.stills.find(view)})
+            if path == "/api/still":
+                if not ipaddress.ip_address(self.client_address[0].split("%")[0].removeprefix("::ffff:")).is_loopback or not self.stills.take(body):
+                    raise ForestError("現在沒有在畫這張圖", 403)
+                return self.json(200, {"ok": True})
+            if path == "/api/work":
+                return self.json(200, {"ok": True, "robots": self.work.set(body, self.store.projects)})
+            if path == "/api/op":
+                return self.json(200, self.store.apply(body))
+            if path == "/api/ops":
+                if not isinstance(body, list):
+                    raise ForestError("要是動作清單")
+                out = []
+                for op in body:
+                    try:
+                        out.append(self.store.apply(op))
+                    except ForestError as e:
+                        out.append({"error": str(e), "status": e.status})
+                return self.json(200, out)
+            raise ForestError("沒有這個路徑", 404)
+        except ForestError as e:
+            self.json(e.status, {"error": str(e)})
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            self.close_connection = True
+        except Exception as e:  # 不讓一個壞請求弄掛服務；原因寫進紀錄
+            print(time.strftime("%F %T"), self.path, repr(e), flush=True)
+            self.json(500, {"error": "伺服器出錯了，紀錄在 forest.log"})
+
+    do_GET = do_POST = do_HEAD = route
+
+
+class Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+    daemon_threads = True
+    request_queue_size = 128      # 一開網頁就要十幾個檔案，預設只排 5 個，多台同時開會被拒絕
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def main():
+    a = argparse.ArgumentParser(description="專案森林的網頁伺服器")
+    a.add_argument("--data", default=str(Path.home() / "forest-data"), help="資料放哪裡（預設 ~/forest-data）")
+    a.add_argument("--web", default=str(HERE.parent / "web"))
+    a.add_argument("--port", type=int, default=8813)
+    a.add_argument("--name", action="append", default=[], help="網址列還可以用哪個主機名，例如這台在 Tailscale 的短名；可以重複")
+    a.add_argument("--stills", action="store_true", help="選用：先用 Chrome 在背景畫好森林圖，網頁開得更快")
+    a.add_argument("--chrome", default=CHROME, help="Chrome 的執行檔（配 --stills）")
+    args = a.parse_args()
+    NAMES.update(n.lower() for n in args.name)
+    Handler.store = Store(Path(args.data).expanduser())
+    Handler.site = Site(Path(args.web).expanduser().resolve())
+    Handler.stills = Stills(Path(args.data).expanduser() / "stills", Handler.store, f"http://127.0.0.1:{args.port}", Handler.site.check, args.chrome)
+    if args.stills:
+        Handler.stills.start()
+        signal.signal(signal.SIGTERM, lambda *_: (Handler.stills.stop(), os._exit(0)))
+    server = Server(("::", args.port), Handler)
+    print(time.strftime("%F %T"), f"專案森林在 :{args.port}，{len(Handler.store.projects)} 個專案", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
