@@ -1,5 +1,6 @@
 // 機器人測試：先 tools/dev.sh fresh，再開著 examples/fake-crew.sh；ACT=$PWD/tests/crew.mjs node tools/chrome.mjs shot build/crew.png
 export default async ({ send, run, wait }) => {
+  await run('forest.stir(); forest.awake=1e12');                                             // 不要休息，才看得到平常的動作（休息另外在 rest.mjs 測）
   const ok = (n, g, m = '') => console.log(g ? '✓' : '✗', n, m), st = () => run(`const c=forest.crew; return {on:[...c.on.values()].map(m=>[m.r.id,m.kid,+m.up.toFixed(2)]),out:c.leaving.length,kids:forest.H.scene.children.length,pads:[...c.pads.values()].map(p=>p.key).sort().join(),far:Math.max(0,...[...c.on.values()].map(m=>Math.hypot(m.px+m.dx-m.x,m.pz+m.dz-m.z))),busy:[...c.on.values()].filter(m=>m.path.length||m.wait>0).length,hid:forest.dress.filter(h=>!h.group.visible).length}`);
   { const s = await st(); ok('一打開就有機器人，已經在樹旁邊', s.on.length > 5 && s.far < 1 && !s.busy, `${s.on.length} 片`); ok('施工中的樹鋪了色紙', s.pads === 'claude,claude,claude+codex,codex', s.pads); }
   const settle = async (done, most = 14000) => { const t = Date.now(); let s; do { await wait(250); s = await st(); } while (!done(s) && Date.now() - t < most); return [s, ((Date.now() - t) / 1000).toFixed(1) + ' 秒']; };

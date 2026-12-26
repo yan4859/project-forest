@@ -10,7 +10,7 @@ const wide = matchMedia('(min-width:900px)');
 
 let work = [];                                            // 現在誰在哪棵樹施工：[{ id, who, project }]
 // 伺服器把現在的資料直接放在網頁裡，不用再問一次；still 是伺服器先畫好的森林圖，snap 是伺服器正在叫這一頁畫那張圖
-const boot = JSON.parse($('#boot')?.textContent || '{}'), snap = boot.snap; work = boot.work || [];
+const boot = JSON.parse($('#boot')?.textContent || '{}'), snap = boot.snap; work = boot.work || []; let limits = boot.limits || [];
 let data = boot.state || null, open = null, list = 'water', query = '', forest = null, offline = false, busy = false, seen = null;
 const drafts = JSON.parse(localStorage.getItem('forest-drafts') || '{}');       // 還沒送出的字：重新整理、斷線都還在
 const keep = () => localStorage.setItem('forest-drafts', JSON.stringify(drafts));
@@ -21,7 +21,7 @@ function when(s) {
   if (n === 0) return s.length > 10 ? `今天 ${s.slice(11)}` : '今天'; if (n === 1) return '昨天'; if (n > 1 && n < 7) return `${n} 天前`;
   return d.getFullYear() === new Date().getFullYear() ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
-function toast(text) { const t = $('#toast'); t.textContent = text; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 4200); }
+function toast(text, ms = 4200) { const t = $('#toast'); t.textContent = text; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), ms); }
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 
 // ---- 要花他多久（跟 cli/forest 的 span 同一套寫法）----
@@ -36,7 +36,7 @@ const add = ms => ms.reduce((s, m) => ({ low: s.low + (m?.low || 0), high: s.hig
 async function refresh(force) {
   if (snap) return;                                        // 在畫圖：不要把當下的機器人畫進去
   try {
-    if (!force && data) { const r = await (await fetch('/api/rev', { signal: AbortSignal.timeout(8000) })).json(); crew(r.work || []); if (r.rev === data.rev) { if (offline) { offline = false; render(); } return; } }
+    if (!force && data) { const r = await (await fetch('/api/rev', { signal: AbortSignal.timeout(8000) })).json(); crew(r.work || []); if (JSON.stringify(r.limits || []) !== JSON.stringify(limits)) { limits = r.limits || []; renderList(); } quota(); if (r.rev === data.rev) { if (offline) { offline = false; render(); } return; } }
     const r = await fetch('/api/state', { signal: AbortSignal.timeout(12000) }); if (!r.ok) throw new Error(r.status);
     data = await r.json(); offline = false; localStorage.setItem('forest-state', JSON.stringify(data)); render();
   } catch (e) {
@@ -46,6 +46,14 @@ async function refresh(force) {
 }
 const WHO = { claude: 'Claude', codex: 'Codex' };
 function crew(now) { if (JSON.stringify(now) === JSON.stringify(work)) return; work = now; forest?.work(work); if (data) { renderList(); renderDetail(); } }
+// ---- 額度：剩多少、幾點重置。每次問伺服器時重算一次，過了重置時間、過了午夜，牌子上的字自己會換 ----
+const clock = at => { const d = new Date(at * 1000), n = Math.round((new Date(d.toDateString()) - new Date(new Date().toDateString())) / 864e5), t = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; return n === 0 ? t : n === 1 ? `明天 ${t}` : `${d.getMonth() + 1}/${d.getDate()} ${t}`; };
+const length = m => m === 10080 ? '每週' : m % 1440 ? `${Math.round(m / 6) / 10} 小時` : `${m / 1440} 天`;
+const past = w => w.resets && w.resets * 1000 < Date.now();          // 重置過了、還沒有新的數字：不拿舊數字充數
+const boards = () => limits.map(l => ({ who: l.who, rows: l.problem ? [{ label: '額度要先登入', left: null, when: '' }] : l.windows.map(w => snap ? { label: length(w.minutes), left: null, when: ' ' } : past(w) ? { label: `${length(w.minutes)} 已重置`, left: null, when: '' } : { label: `${length(w.minutes)} 剩 ${100 - w.used}%`, left: 100 - w.used, when: w.resets ? clock(w.resets) : '' }) }));
+let hung = '';
+function quota() { const b = boards(), k = JSON.stringify(b); if (!forest || k === hung) return; hung = k; forest.quota(b); }
+const quotaText = l => l.problem ? `讀不到，要在跑 Agent 的電腦上執行一次 claude auth login` : l.windows.map(w => past(w) ? `${length(w.minutes)}的已經重置，等下一次讀到新數字` : `${length(w.minutes)}剩 ${100 - w.used}%${w.resets ? `，${clock(w.resets)} 重置` : ''}`).join('；') + `（${clock(l.at)} 讀到）`;
 const kids = rs => { const n = rs.reduce((s, r) => s + (r.kids || 0), 0); return n ? `<b title="另外開了 ${n} 個子 Agent">＋${n}</b>` : ''; };
 const robots = rs => rs.map(r => `<i class="robot-${r.who}" title="${WHO[r.who]}">${icon('robot')}</i>`).join(''), building = id => { const rs = work.filter(r => r.project === id); return rs.length ? `<span class="tag t-work">${robots(rs)}施工中${kids(rs)}</span>` : ''; };
 function workLine() {                                       // 「施工中：食譜盒、星圖」；同一個專案有幾個 Agent 就有幾個圖示
@@ -80,6 +88,7 @@ function renderList() {
   } else {
     const q = query.trim().toLowerCase(), hit = p => !q || [p.name, p.id, p.summary, p.now, ...(p.aliases || []), ...p.parts.map(x => x.name)].join(' ').toLowerCase().includes(q);
     html += `<input type="search" data-key="search" placeholder="找專案" aria-label="找專案" value="${esc(query)}">`;
+    if (limits.length && !q) html += '<h2>額度</h2>' + limits.map(l => `<p class="quota"><b>${WHO[l.who]}</b>${esc(quotaText(l))}</p>`).join('');
     for (const g of GROUPS) { const rows = ps.filter(p => p.group === g && hit(p)).sort((a, b) => (a.state === 'paused') - (b.state === 'paused') || (a.updated < b.updated ? 1 : -1)); if (rows.length) html += `<h2>${g}</h2>` + rows.map(p => row(p, p.stage === 'seed' ? `<small class="clip">${esc(p.summary)}</small>` : `<small>${p.state === 'active' ? '' : STATE[p.state] + '・'}${STAGE[p.stage]}・${esc(when(p.updated))}更新</small>`)).join(''); }
     if (q && !ps.some(hit)) html += `<p class="empty">找不到「${esc(query)}」。</p>`;
   }
@@ -140,7 +149,8 @@ function showStill(s) {
   still = new Image(); still.id = 'still'; still.alt = ''; still.src = s.url; still.style.cssText = `left:${ox}px;top:${oy}px;width:${s.w * k}px;height:${s.h * k}px`; still.onload = () => still?.classList.add('on'); still.onerror = () => { still?.remove(); }; $('#stage').prepend(still);
   still.onclick = e => { let best = null, near = 1; for (const [id, x, y, r] of s.trees || []) { const d = Math.hypot(e.clientX - x * k - ox, e.clientY - y * k - oy) / (r * k); if (d < near && byId(id)) { near = d; best = id; } } pick(best); };
 }
-const pick = id => wide.matches ? (id && (route.pushed = true), go(id)) : peek(id);
+const pick = id => id?.startsWith('home/') ? house(id.slice(5)) : wide.matches ? (id && (route.pushed = true), go(id)) : peek(id);
+const house = who => { const l = limits.find(l => l.who === who); toast(`${WHO[who]} 的小屋${l ? `。額度：${quotaText(l)}` : ''}`, 9000); };
 const takeOver = () => { const s = still; if (!s) return; still = null; $('#stage').prepend(s); s.onclick = null; setTimeout(() => s.remove(), 700); };   // 立體的在上面淡入，圖墊在下面再收掉
 // 伺服器自己開這一頁來畫圖：等畫面定住，連同每棵樹的位置一起交回去
 async function handIn() {
@@ -194,7 +204,7 @@ setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 
 $('#legend').innerHTML = `<h2 style="font-size:16px">怎麼看</h2><dl>
   <dt>樹的大小</dt><dd>做到哪個階段：種子、幼苗、小樹、大樹、結果</dd><dt>葉子多寡</dt><dd>最近 30 天更新得多不多</dd><dt>名字牌</dt><dd>矮的米色牌：現在不用你處理</dd><dt style="color:var(--water)">藍色高牌</dt><dd>在等你驗收、回答或動手，水滴裡是幾件</dd><dt>多久</dt><dd>Agent 估的、你要親自花的時間；黃底的一次要 30 分鐘以上</dd><dt style="color:var(--wet)">綠色高牌</dt><dd>你澆過水了，等下次開工</dd>
-  <dt style="color:var(--leaf)">黃葉</dt><dd>一片是一個還沒解決的問題</dd><dt style="color:var(--fruit)">果實</dt><dd>一顆是交付過的一版</dd><dt>燈籠</dt><dd>大樹（一個專案管很多東西）底下的一個服務，壞了就不亮</dd><dt>機器人</dt><dd>Agent 正在做這個專案：橘眼睛是 Claude，藍眼睛是 Codex。開工時從路盡頭自己的小屋走過去，收工再走回家；留在小屋前的，看不出在做哪一個。旁邊的小機器人是它開的子 Agent，清單上寫成「＋幾個」</dd><dt>腳下的色紙</dt><dd>這棵樹正在施工：橘色是 Claude，藍色是 Codex，各半就是兩個都在</dd><dt>積雪</dt><dd>暫停中</dd><dt>樹樁</dt><dd>放棄了</dd></dl><p class="muted" style="margin-top:10px">${matchMedia('(pointer:coarse)').matches ? '點樹，鏡頭會靠過去。一指拖曳轉圈，兩指縮放和移動。' : '點樹或名字，鏡頭會靠過去。拖曳轉圈，滾輪縮放，右鍵或按住 Shift 拖曳可以移動。'}按「看整座森林」回到原位。</p><p class="muted">紙雕做法來自 papercraft（MIT 授權）。</p>`;
+  <dt style="color:var(--leaf)">黃葉</dt><dd>一片是一個還沒解決的問題</dd><dt style="color:var(--fruit)">果實</dt><dd>一顆是交付過的一版</dd><dt>燈籠</dt><dd>大樹（一個專案管很多東西）底下的一個服務，壞了就不亮</dd><dt>機器人</dt><dd>Agent 正在做這個專案：橘眼睛是 Claude，藍眼睛是 Codex。開工時從路盡頭自己的小屋走過去，收工再走回家；留在小屋前的，看不出在做哪一個。</dd><dt>小屋的牌子</dt><dd>額度還剩多少、幾點重置；剩兩成以下變紅色。點小屋看完整的。</dd><dt>小機器人</dt><dd>旁邊那個 Agent 開的子 Agent，清單上寫成「＋幾個」</dd><dt>腳下的色紙</dt><dd>這棵樹正在施工：橘色是 Claude，藍色是 Codex，各半就是兩個都在</dd><dt>積雪</dt><dd>暫停中</dd><dt>樹樁</dt><dd>放棄了</dd></dl><p class="muted" style="margin-top:10px">${matchMedia('(pointer:coarse)').matches ? '點樹，鏡頭會靠過去。一指拖曳轉圈，兩指縮放和移動。' : '點樹或名字，鏡頭會靠過去。拖曳轉圈，滾輪縮放，右鍵或按住 Shift 拖曳可以移動。'}按「看整座森林」回到原位。</p><p class="muted">紙雕做法來自 papercraft（MIT 授權）。</p>`;
 const hear = on => { localStorage.setItem('forest-sound', on ? '1' : ''); $('#sound').textContent = on ? '紙聲：開' : '紙聲：關'; $('#sound').setAttribute('aria-pressed', !!on); forest?.setSound(on); };
 tab(snap && !wide.matches ? 'forest' : 'water');
 if (!data) await refresh(true); route();
@@ -208,7 +218,7 @@ try {
   forest = new Forest($('#stage'), { onPick: pick, onFrame: v => { if (still) takeOver(); names = forest.plates(v); } });
   forest.nameAt = (x, y) => names.find(b => x > b[0] - 3 && x < b[0] + b[2] + 3 && y > b[1] - 5 && y < b[1] + b[3] + 5);
   if (snap) { forest.still = { matches: true }; forest.dark = { matches: snap.view.endsWith('dark') }; } forest.instant = !!still;
-  forest.work(work);
+  forest.work(work); quota();
   window.forest = forest;                                  // 除錯用：在主控台看得到
   hear(localStorage.getItem('forest-sound')); await forest.load(); inset(); render(); forest.home(true); refresh(); if (peeked) peek(peeked); else if (open && wide.matches) forest.fly(open);
   forest.instant = false; if (snap) await handIn(); else data && localStorage.setItem('forest-state', JSON.stringify(data));

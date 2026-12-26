@@ -78,6 +78,36 @@ class Work:
             return self.robots if self.robots and time.monotonic() - self.at < self.ttl else []
 
 
+class Limits:
+    """Claude 和 Codex 的額度。由 tools/limits.py 回報；只放記憶體，重開後等下一次回報。"""
+
+    def __init__(self):
+        self.of, self.lock = {}, threading.Lock()
+
+    def set(self, body) -> int:
+        rows, whole = body.get("limits") if isinstance(body, dict) else None, lambda n, top: type(n) is int and 0 <= n <= top
+        if not isinstance(rows, list) or len(rows) > 2:
+            raise ForestError("limits 要是清單，最多 2 個")
+        out = []
+        for r in rows:
+            ws = r.get("windows") if isinstance(r, dict) else None
+            if not isinstance(ws, list) or len(ws) > 3 or r.get("who") not in ("claude", "codex") or not whole(r.get("at"), 1 << 40):
+                raise ForestError("額度要有 who（claude 或 codex）、at（秒）、windows（最多 3 段）")
+            if not all(isinstance(w, dict) and whole(w.get("minutes"), 1 << 20) and whole(w.get("used"), 100) and whole(w.get("resets"), 1 << 40) for w in ws):
+                raise ForestError("每段額度要有 minutes（多長）、used（用了幾 %）、resets（幾點重置，秒；不知道填 0）")
+            out.append({"who": r["who"], "at": r["at"], "windows": [{k: w[k] for k in ("minutes", "used", "resets")} for w in ws],
+                        **({"problem": "login"} if r.get("problem") == "login" else {})})
+        with self.lock:
+            for r in out:                 # 好幾台電腦都在回報時，留比較新的
+                if r["at"] >= self.of.get(r["who"], r)["at"]:
+                    self.of[r["who"]] = r
+        return len(out)
+
+    def now(self) -> list:
+        with self.lock:
+            return [self.of[k] for k in sorted(self.of)]
+
+
 class Site:
     """網頁檔案。內容合起來算一個版本指紋，放進網址；改了檔案，網址就跟著換。"""
 
@@ -127,6 +157,7 @@ class Site:
 class Handler(BaseHTTPRequestHandler):
     store: Store
     work = Work()
+    limits = Limits()
     site: Site
     stills = None
     protocol_version = "HTTP/1.1"
@@ -175,10 +206,10 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         job = self.stills.job if "snap" in q else None
         if job and q.get("token") == [job["token"]]:           # 自己在畫圖：不放現成的圖和機器人，也准許外框頁包住它
-            body, mark = self.site.page({"state": self.store.state(), "work": [], "snap": {"view": job["view"], "token": job["token"]}})
+            body, mark = self.site.page({"state": self.store.state(), "work": [], "limits": self.limits.now(), "snap": {"view": job["view"], "token": job["token"]}})
             return self.send(200, body, TYPES[".html"], {"X-Frame-Options": "SAMEORIGIN"}, mark)
         m = re.search(r"(?:^|;\s*)view=([0-9a-z]+)", self.headers.get("Cookie", ""))
-        body, mark = self.site.page({"state": self.store.state(), "work": self.work.now(), "still": self.stills.find(m and m[1])})
+        body, mark = self.site.page({"state": self.store.state(), "work": self.work.now(), "limits": self.limits.now(), "still": self.stills.find(m and m[1])})
         self.send(200, body, TYPES[".html"], {"Vary": "Cookie, Accept-Encoding"}, mark)
 
     def snap(self) -> None:
@@ -208,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/state":
                     return self.json(200, self.store.state())
                 if path == "/api/rev":
-                    return self.json(200, {"rev": self.store.meta["rev"], "work": self.work.now()})
+                    return self.json(200, {"rev": self.store.meta["rev"], "work": self.work.now(), "limits": self.limits.now()})
                 if path == "/health":
                     return self.json(200, self.health())
                 if path in ("/", "/index.html"):
@@ -249,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(200, {"ok": True})
             if path == "/api/work":
                 return self.json(200, {"ok": True, "robots": self.work.set(body, self.store.projects)})
+            if path == "/api/limits":
+                return self.json(200, {"ok": True, "limits": self.limits.set(body)})
             if path == "/api/op":
                 return self.json(200, self.store.apply(body))
             if path == "/api/ops":

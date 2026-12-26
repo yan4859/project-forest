@@ -99,6 +99,10 @@ If the server is unreachable, changes are queued locally and sent once next time
 
 Run `python3 tools/crew.py` on the machine where Claude Code or Codex runs. It reads the log files they already write, works out the project with fixed rules, and uses no tokens. It sends only a session id, `claude` or `codex`, the project id, and the number of subagents. `--once --dry` prints what it would send. The log formats are not a public specification and may change.
 
+While it runs, it also checks your Claude and Codex plan limits every 5 minutes and shows what is left, and when it resets, on the two cabins. Codex limits come from its own log files; Claude limits come from asking the Claude Code CLI (sign in once with `claude auth login`), with no model call. Turn it off with `--no-limits`.
+
+The page can stay open: after 20 seconds without input it stops drawing. While an agent is working, the robots hop briefly every 10 seconds.
+
 To write your own reporter, post the complete current list about every 10 seconds (it is cleared after 30 seconds of silence). See [examples/fake-crew.sh](examples/fake-crew.sh).
 
 ```

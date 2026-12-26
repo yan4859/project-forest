@@ -102,6 +102,41 @@ class AddressTest(unittest.TestCase):
             self.assertFalse(server.allowed_ip(ip), ip)
 
 
+class LimitsTest(unittest.TestCase):
+    """tools/limits.py：用假的紀錄檔和假的 claude 指令，不問真的帳號。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.dir = Path(self.tmp.name)
+        sys.path.insert(0, str(ROOT / "tools")); self.limits = load("tools/limits.py")
+
+    def tearDown(self):
+        sys.path.remove(str(ROOT / "tools")); self.tmp.cleanup()
+
+    def test_codex(self):
+        row = lambda at, used, **k: {"timestamp": at, "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": "codex", "primary": {"used_percent": used, "window_minutes": 10080, "resets_at": 1900000000}, "secondary": None, **k}}}
+        self.assertIsNone(self.limits.codex(str(self.dir)))
+        for name, rows in (("a", [row("2026-01-02T00:00:00.5Z", 10.0), row("2026-01-02T01:00:00Z", 12.4), row("2026-01-02T02:00:00Z", 99.0, limit_id="other")]), ("b", [row("2026-01-01T00:00:00Z", 80.0)])):
+            f = self.dir / "2026/01/02" / f"{name}.jsonl"; f.parent.mkdir(parents=True, exist_ok=True); f.write_text("\n".join(json.dumps(r) for r in rows))
+        got = self.limits.codex(str(self.dir)); self.assertEqual(got["windows"], [{"minutes": 10080, "used": 12, "resets": 1900000000}])
+        self.assertEqual(got["at"], int(self.limits.stamp("2026-01-02T01:00:00Z")))
+
+    def test_claude(self):
+        fake = self.dir / "fake.py"; fake.write_text("""import json, os, sys
+for line in sys.stdin:
+    r = json.loads(line); print("不是 JSON 的雜訊"); how = sys.argv[1]
+    if any(k.startswith(("CLAUDE", "ANTHROPIC")) for k in os.environ): sys.exit(1)
+    if how == "dead": sys.exit(0)
+    ok = {"rate_limits_available": how == "ok", "rate_limits": {"five_hour": {"utilization": 12.6, "resets_at": "2030-01-01T00:00:00.123456+00:00"}, "seven_day": {"utilization": 0, "resets_at": None}, "seven_day_opus": None}}
+    print(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": r["request_id"], "response": ok if r["request"]["subtype"] == "get_usage" else {}}}), flush=True)
+""", encoding="utf-8")
+        os.environ["CLAUDE_TEST"] = "1"; ask = lambda how: self.limits.claude([sys.executable, "-X", "utf8", str(fake), how], 10)
+        try:
+            self.assertEqual(ask("ok")["windows"], [{"minutes": 300, "used": 13, "resets": 1893456000}, {"minutes": 10080, "used": 0, "resets": 0}])
+            self.assertEqual((ask("login")["problem"], ask("login")["windows"]), ("login", [])); self.assertIsNone(ask("dead"))
+        finally:
+            del os.environ["CLAUDE_TEST"]
+
+
 class CrewTest(unittest.TestCase):
     """tools/crew.py：用假的紀錄檔，不讀這台電腦真的對話。"""
 
@@ -200,6 +235,17 @@ u.urlopen(u.Request(base + "/api/still", json.dumps({{"token": snap["token"], "i
         self.assertEqual(self.http("POST", "/api/op", "x" * 600000, **{"X-Forest": "1"})[0], 413)
         for p in ("/../server/store.py", "/%2e%2e/server/store.py", "/.gitignore", "/nothing"):
             self.assertEqual(self.http("GET", p)[0], 404, p)
+
+    def test_limits(self):
+        """額度：只留認得的欄位；舊的不蓋過新的；格式不對就退回。"""
+        head = {"X-Forest": "1"}; post = lambda body, **h: self.http("POST", "/api/limits", json.dumps(body), **h)[0]; now = lambda: json.loads(self.http("GET", "/api/rev")[1])["limits"]
+        week = lambda used: [{"minutes": 10080, "used": used, "resets": 1900000000}]; self.assertEqual(now(), [])
+        self.assertEqual(post({"limits": [{"who": "codex", "at": 100, "windows": week(1), "email": "不該留下"}]}, **head), 200)
+        self.assertEqual(post({"limits": [{"who": "claude", "at": 100, "windows": [], "problem": "login"}, {"who": "codex", "at": 50, "windows": week(9)}]}, **head), 200)
+        self.assertEqual(now(), [{"who": "claude", "at": 100, "windows": [], "problem": "login"}, {"who": "codex", "at": 100, "windows": week(1)}])
+        self.assertEqual(post({"limits": []}), 403)
+        for bad in ([], {"limits": [1]}, {"limits": [{"who": "gpt", "at": 1, "windows": []}]}, {"limits": [{"who": "codex", "at": 1, "windows": week(101)}]}, {"limits": [{"who": "codex", "at": 1, "windows": week(True)}]}, {"limits": [{"who": "codex", "at": "1", "windows": []}]}):
+            self.assertEqual(post(bad, **head), 400, bad)
 
     def test_work(self):
         """施工中的 Agent：不認得的專案變成 None；不算專案更新；沒再回報就清空。"""

@@ -4,7 +4,7 @@
 
 - `server/`：`store.py` 資料層、`forest-server` 網頁伺服器、`still.py` 先畫好的森林圖（選用）。每個專案一個 JSON，每個改動另外記在 `journal.jsonl`，每天備份一份、留 60 天。
 - `cli/forest`：Agent 用的指令。`web/`：網頁。
-- `tools/dev.sh`：測試森林（8893 埠）。`tools/chrome.mjs`：量流暢度、截圖、做圖示。`tools/crew.py`：施工隊回報。
+- `tools/dev.sh`：測試森林（8893 埠）。`tools/chrome.mjs`：量流暢度、截圖、做圖示。`tools/crew.py`：施工隊回報。`tools/limits.py`：額度回報。
 - `examples/`：虛構的示範專案、假的施工隊。
 - `deploy/install.sh`：裝成 macOS 服務。舊版留在 `bin.old`，舊的服務設定是 `service.old.plist`。
 - `local/`（不進 Git）：自己的 `settings.env`；有 `after-install.sh` 的話部署完會接著跑，第一個參數是目標主機。
@@ -38,6 +38,12 @@
 tools/dev.sh fresh
 ```
 
+休息、額度牌、點小屋（跑這支和 `clips.mjs` 之前要先關掉 `examples/fake-crew.sh`，並等 30 秒讓伺服器忘掉它）：
+
+```bash
+ACT=$PWD/tests/rest.mjs node tools/chrome.mjs shot build/rest.png 1440 900 light
+```
+
 手勢（尺寸換成 `375 812` 就測觸控）：
 
 ```bash
@@ -56,7 +62,7 @@ ACT=$PWD/tests/crew.mjs node tools/chrome.mjs shot build/crew.png
 ACT=$PWD/tests/load.mjs node tools/chrome.mjs shot build/load.png
 ```
 
-流暢度用 `node tools/chrome.mjs fps` 量（Apple 晶片的 Mac 上轉視角約 59 張，靜置時刻意降到 30 張省電）。有些編輯器內建的預覽窗格會把 3D 網頁限在每秒 20 張以下，不準。圖示用 `node tools/chrome.mjs icon` 重做。
+流暢度用 `node tools/chrome.mjs fps` 量（Apple 晶片的 Mac 上轉視角約 59 張，剛放開手時降到 30 張，20 秒後完全不畫，見 `web/scene.js` 的「休息」）。有些編輯器內建的預覽窗格會把 3D 網頁限在每秒 20 張以下，不準。圖示用 `node tools/chrome.mjs icon` 重做。
 
 ## 名字牌和不穿圖
 

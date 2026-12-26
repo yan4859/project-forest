@@ -8,7 +8,7 @@ import { createLife } from 'papercraft/lib/paper-life.js';
 import * as EX from 'papercraft/examples/countryside.js';
 import { createHarness } from 'papercraft/harness.js';
 import { Crew } from './crew.js';
-import { homes, corners, house, ROOM } from './home.js';
+import { homes, corners, house, sign, ROOM } from './home.js';
 import { Room, line } from './room.js';
 import { place as placeSigns, build as buildSign } from './signs.js';
 
@@ -20,6 +20,7 @@ const COLUMNS = [['家裡', '軟體', '學習'], ['裝置', '研究', '構想']]
 const SPECIES = { '裝置': 'pine', '軟體': 'apple', '研究': 'ash', '學習': 'pomelo', '家裡': 'apple', '構想': 'apple' };
 const LEAF = { pine: '#5fa183', apple: '#93c062', ash: '#7fbba4', pomelo: '#bfc85a' }, WIDTH = { apple: .82, ash: .66, pomelo: .9 };
 const TALL = { sapling: 4.2, tree: 5.7, fruiting: 6.5 };
+const CALM = 20000, BEAT = 200, HOPS = 8, EVERY = 50;
 
 // 夜晚照 papercraft 的月光，但補亮一點：這裡的樹是拿來看狀態的
 const NIGHT = { key: '#d5defa', ki: 2.1, fill: '#93a5dc', fi: 1.5, sky: '#7d93d8', skyG: '#4a4a68', si: 1.5, leak: '#26368a', wrap: .5, glow: 1.5,
@@ -83,7 +84,7 @@ function lantern(lit) {
 
 export class Forest {
   constructor(stage, { onPick, onFrame }) {
-    Object.assign(this, { stage, onPick, onFrame, trees: [], zones: [], dress: [], cam: { x: 0, z: 0, dist: 66, near: 0, sx: 0, sy: 0, yaw: 0, pitch: PITCH }, yaw: 0, pitch: PITCH, at: null, free: false, quick: 0, pads: [0, 0, 0, 0], prints: new Map(), busy: 0, last: 0 });
+    Object.assign(this, { stage, onPick, onFrame, trees: [], zones: [], dress: [], cam: { x: 0, z: 0, dist: 66, near: 0, sx: 0, sy: 0, yaw: 0, pitch: PITCH }, yaw: 0, pitch: PITCH, at: null, free: false, quick: 0, pads: [0, 0, 0, 0], prints: new Map(), busy: 0, last: 0, awake: 0, speed: 1, hush: false });
     this.still = matchMedia('(prefers-reduced-motion: reduce)'); this.dark = matchMedia('(prefers-color-scheme: dark)');
     this.dark.addEventListener('change', () => this.mood());
   }
@@ -105,7 +106,7 @@ export class Forest {
         zones.push({ name: g, x0, x1: x0 + W, z0: z, z1: z + end * cd }); z += end * cd + 3.4; } });
     const mid = Math.max(...zones.map(z => z.z1)) / 2; for (const s of spots) s.z -= mid; for (const z of zones) { z.z0 -= mid; z.z1 -= mid; }
     const back = Math.min(...zones.map(z => z.z0));
-    return { n, spots, zones, homes: homes(back), points: corners(back).concat(spots.flatMap(({ p, x, z }) => { const t = p.kind === 'great' ? 11 : TALL[p.stage] || 1.6, w = t * .4; return [[x - w, 0, z + 1.6], [x + w, 0, z + 1.6], [x, t + (p.water === 'ok' ? 0 : 2.6), z]]; })) };
+    return { n, spots, zones, homes: homes(back), points: corners(back, !!this.limits?.length).concat(spots.flatMap(({ p, x, z }) => { const t = p.kind === 'great' ? 11 : TALL[p.stage] || 1.6, w = t * .4; return [[x - w, 0, z + 1.6], [x + w, 0, z + 1.6], [x, t + (p.water === 'ok' ? 0 : 2.6), z]]; })) };
   }
 
   // ---- 鏡頭 ----
@@ -145,7 +146,11 @@ export class Forest {
   home(now) { this.at = null; this.free = false; this.cam.yaw -= 360 * Math.round(this.yaw / 360); this.yaw = 0; this.pitch = PITCH; this.quick = 0; if (this.plan && this.layoutFor().n !== this.plan.n) return this.build(this.projects); this.frame(now); }
   resetView() { this.home(); }
   fly(id) { this.at = id; this.free = false; this.quick = 0; this.frame(); }
-  wake() { this.busy = performance.now() + 1600; }
+  // 休息：畫面開著擺在旁邊、CALM 毫秒沒人碰，葉子、鳥、鏡頭的晃動就慢慢停下來，然後完全不畫。
+  // 有機器人在施工時，每 EVERY 格（10 秒）一起跳 HOPS 格（像停格動畫），其他時候站好不重畫；資料變了、有人碰到畫面，立刻恢復
+  wake() { this.busy = performance.now() + 1600; this.loop?.(true); }
+  stir() { this.awake = performance.now() + CALM; this.speed = 1; if (this.resting) this.loop(true); }
+  get paused() { return this.hush; } set paused(v) { if (v === this.hush) return; this.hush = v; if (!v) this.stir(); }
   layoutFor() { const pads = this.pads; this.pads = [pads[0], 0, pads[2], pads[3]]; let best = null; for (let n = 2; n <= 7; n++) { const l = this.arrange(this.projects, n), d = this.aim(l.points).dist; if (!best || d < best.d - .5) best = Object.assign(l, { d }); } this.pads = pads; return best; }
 
   // ---- 做紙片 ----
@@ -195,6 +200,7 @@ export class Forest {
     const t0 = performance.now(), spots = placeSigns(this); this.placeMs = Math.round(performance.now() - t0); this.signs = spots.filter(s => !s.none).map(s => { const o = old.get(s.id); s.sig = JSON.stringify([s.kind, s.name, s.count, s.x, s.z, s.high, s.q.s]); if (o?.sig === s.sig) { old.delete(s.id); return Object.assign(o, { t: s.t }); }
       const node = buildSign(this, s.q, s.high); (this.later ||= []).push([s, node]); s.h = this.H.popup(null, null, { node, height: 3, x: s.x, z: s.z, yaw: s.yaw, level: true, order: this.order(s.z) + .4 }); if (!first) this.still.matches ? s.h.reset(1) : this.H.fold(s.h, true, .5); return s; }); this.signMs = Math.round(performance.now() - t0);
     for (const s of old.values()) { const h = s.h; s.h = null; this.fall(h); }
+    this.plan.points = [...this.plan.points, ...this.signs.flatMap(s => [s.q.x0, s.q.x1].map(u => [s.x + u * Math.cos(s.yaw), (s.high + s.q.top) * 1.3, s.z - u * Math.sin(s.yaw)]))];      // 鏡頭也要把牌子整塊裝進來，不能只顧樹
     for (const s of this.signs) if (s.t && s.kind !== 'low') s.t.top = Math.max(s.t.body, (s.high + s.q.top) * 1.3);
     this.dress = this.dress.filter(h => { if (!h.segs || h.segs.every(g => !this.signs.some(s => this.room.all.get('sign/' + s.id)?.some(q => this.room.near(g, q))))) return true; this.room.remove(h.key); this.drop(h); return false; });
   }
@@ -209,7 +215,7 @@ export class Forest {
     if (first) this.start(plan);
     if (shape !== this.shape) {
       this.shape = shape; this.plan = plan; this.front = this.aim(plan.points); for (const t of this.trees) this.drop(t.h); for (const h of [...this.dress, ...this.homes || []]) this.drop(h); this.clearSigns(); this.room = new Room(); this.trees = []; this.dress = []; this.frame(true);
-      this.ground(); this.trees = plan.spots.map((s, i) => this.tree(s, i)); this.homes = plan.homes.map(q => { const h = this.H.popup(null, null, { node: house(this, q), height: 6, x: q.x, z: q.z, yaw: 0, order: this.order(q.z) }); this.H.glowing(h.group); this.room.add('home/' + q.who, [[-3.2, 3.2, 0], [-3.2, 3.2, -2], [-3.2, 3.2, -4.3]].map(([a, b, d]) => line(q.x, q.z + d, 0, a, b, 0, 8)).concat([-3.2, 3.2].map(a => ({ ax: q.x + a, az: q.z + .4, bx: q.x + a, bz: q.z - 4.4, y0: 0, y1: 8 })))); return h; }); fresh = true; this.setSigns(); this.fill(); this.zones = plan.zones; if (first) this.live(); this.rise();
+      this.ground(); this.trees = plan.spots.map((s, i) => this.tree(s, i)); this.homes = plan.homes.map(q => { const node = house(this, q), h = this.H.popup(null, null, { node, height: 6, x: q.x, z: q.z, yaw: 0, order: this.order(q.z) }); this.H.glowing(h.group); h.who = q.who; h.house = node; this.room.add('home/' + q.who, [[-3.2, 3.2, 0], [-3.2, 3.2, -2], [-3.2, 3.2, -4.3]].map(([a, b, d]) => line(q.x, q.z + d, 0, a, b, 0, 8)).concat([-3.2, 3.2].map(a => ({ ax: q.x + a, az: q.z + .4, bx: q.x + a, bz: q.z - 4.4, y0: 0, y1: 8 })))); return h; }); fresh = true; this.boards(); this.setSigns(); this.frame(true); this.fill(); this.zones = plan.zones; if (first) this.live(); this.rise();
     } else {
       this.plan = plan; const old = new Map(this.trees.map(t => [t.id, t]));
       this.trees = plan.spots.map((s, i) => { const t = old.get(s.p.id); old.delete(s.p.id); if (t && t.sig === this.sign(s.p, s.x, s.z)) return Object.assign(t, { p: s.p, index: i });
@@ -218,6 +224,12 @@ export class Forest {
       this.dress = this.dress.filter(h => this.trees.every(t => Math.hypot(t.x - h.x, t.z - h.z) > 1.6) || this.drop(h)); for (const id of old.keys()) this.room.remove('tree/' + id); this.setSigns(); this.frame();
     }
     this.crew?.sync(fresh); this.select(this.picked);
+  }
+  // 小屋招牌上的額度：[{ who, rows: [{ label, left, when }] }]，字都由 app.js 寫好
+  quota(limits) { const grew = !!limits.length !== !!this.limits?.length; this.limits = limits; if (!this.H) return; if (grew) this.build(this.projects); this.boards(); this.wake(); }
+  boards() {
+    for (const h of this.homes || []) { const rows = this.limits?.find(l => l.who === h.who)?.rows || [], sig = JSON.stringify(rows); if (h.sig === sig || (!h.sig && !rows.length)) continue; h.sig = sig; sign(this, h.house, h.who, rows);
+      this.room.remove('board/' + h.who); if (rows.length) this.room.add('board/' + h.who, [line(h.x, h.z - 2, 0, -5.5, 5.5, 6, 12.5)]); }
   }
   // 誰正在哪棵樹施工
   work(robots) { this.robots = robots; this.crew?.set(robots); }
@@ -231,7 +243,9 @@ export class Forest {
     this.v3 = new Vector3(); this.ring = this.makeRing(); this.controls();
   }
   live() {                                                                                    // 開始動：會飄的葉子、鳥、蝴蝶、雲影、兩隻貓
-    const H = this.H, set = H.renderer.setAnimationLoop; H.renderer.setAnimationLoop = f => set.call(H.renderer, now => this.tick(f, now));
+    const H = this.H, set = H.renderer.setAnimationLoop; H.renderer.setAnimationLoop = f => { this.draw = f; this.loop(true); };
+    this.loop = on => { if (this.resting === !on) return; this.resting = !on; clearInterval(this.beats); this.count = -1; set.call(H.renderer, on ? now => this.tick(now) : null); if (on) this.last = performance.now(); else if (!this.still.matches && !this.hush) this.beats = setInterval(() => this.beat(), BEAT); };
+    for (const e of ['pointermove', 'pointerdown', 'wheel', 'keydown']) addEventListener(e, () => this.stir(), { passive: true, capture: true }); document.addEventListener('visibilitychange', () => document.hidden || this.stir()); this.awake = performance.now() + CALM;
     H.start(); this.post = window.__papercraft.post; this.mood();
     addEventListener('resize', () => { this.slow = 0; if (this.plan && this.layoutFor().n !== this.plan.n) this.build(this.projects); this.frame(true); });
     H.setCameraController((t, dt, { camera, target, lights }) => {
@@ -253,11 +267,13 @@ export class Forest {
   light(yaw) { const d = (yaw - (this.lit || 0)) * RAD; if (Math.abs(d) < 1e-4) return; this.lit = yaw; for (const L of [this.lamps.key, this.lamps.fill]) { const at = L.target.position; L.position.sub(at).applyAxisAngle(UP, d).add(at); } }
   mood() { if (!this.post) return; if (this.lamps) this.light(0); this.H.mixMood(this.dark.matches ? 'night' : 'day'); this.life?.setNight(this.dark.matches ? 1 : 0); this.wake(); }
 
-  tick(step, now) {
-    if (this.paused) return; const rush = now < this.busy || this.H.hinges.some(h => h.pending);
+  beat() { const n = this.count = ((this.count ?? -1) + 1) % EVERY; if (n >= HOPS || document.hidden || !this.crew.on.size) return; if (n === HOPS - 1) this.crew.land(); this.crew.step(BEAT / 1000); this.draw(this.clock); this.onFrame?.(this.view()); }
+  tick(now) {
+    if (this.hush) return this.loop(false); const rush = now < this.busy || this.H.hinges.some(h => h.pending), calm = !rush && !this.later?.length && (this.still.matches || (now > this.awake && !this.crew.moving()));
+    if (calm && (this.still.matches || !this.speed) && this.drawn) return this.loop(false);
     if (!rush && (this.still.matches || now - this.last < 30)) return;                         // 沒人在動時每秒約 30 張就夠，省電
     if (!rush && this.later?.length) { const [s, node] = this.later.shift(); if (s.h) node.userData.finish(); }
-    const gap = now - this.last; this.last = now; step(now); if (!this.drawn) { this.drawn = true; this.canvas.classList.add('ready'); }
+    const gap = now - this.last; this.last = now; this.speed = calm ? Math.max(0, this.speed - gap / 1500) : 1; this.clock = (this.clock ?? now - 16) + Math.min(50, gap) * this.speed; this.draw(this.clock); if (!this.drawn) { this.drawn = true; this.canvas.classList.add('ready'); }
     if (rush && gap < 200) { this.pace = (this.pace || 16) * .95 + gap * .05; if (this.pace > 30 && (this.slow || 0) < 2 && now > (this.eased || 4000)) { this.slow = (this.slow || 0) + 1; this.pace = 16; this.eased = now + 3000; const { w, h } = this.H.frame, pr = Math.min(devicePixelRatio, 2) / (1 + this.slow * .5); this.H.renderer.setPixelRatio(pr); this.H.renderer.setSize(w, h, false); this.post.setSize(w, h); } }   // 跟不上就畫粗一點
     this.onFrame?.(this.view());
   }
@@ -316,7 +332,7 @@ export class Forest {
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   }
   hit(e) {                                                                                    // 看螢幕上離樹幹線段多近
-    const x = e.clientX, y = e.clientY, v = this.view(), named = this.nameAt?.(x, y); let best = null, near = 1e9; if (named && !(named[6] && this.behind(named[6]))) return this.trees.find(t => t.id === named[4]);
+    const x = e.clientX, y = e.clientY, v = this.view(), named = this.nameAt?.(x, y); let best = null, near = 1e9; if (named && !(named[6] && this.behind(named[6]))) return named[4]?.startsWith('home/') ? { id: named[4] } : this.trees.find(t => t.id === named[4]);
     for (const t of this.trees) { const a = this.project([t.x, 0, t.z], v), c = this.project([t.x, t.top, t.z], v); if (!a || !c) continue;
       const px = v.k / a[2], k = Math.max(0, Math.min(1, ((x - a[0]) * (c[0] - a[0]) + (y - a[1]) * (c[1] - a[1])) / ((c[0] - a[0]) ** 2 + (c[1] - a[1]) ** 2 || 1))), d = Math.hypot(x - a[0] - (c[0] - a[0]) * k, y - a[1] - (c[1] - a[1]) * k), reach = Math.max(14, t.wide * px * .95), score = d / reach + a[2] * .02;
       if (d < reach && score < near) { near = score; best = t; } }                            // 先看點得多準，差不多準才挑比較近的
@@ -326,6 +342,7 @@ export class Forest {
   plates(v) {
     const out = []; for (const s of this.signs) { if (!s.t) continue; const c = Math.cos(s.yaw), n = Math.sin(s.yaw), b = [s.high + s.q.low, s.high + s.q.top].flatMap(y => [s.q.x0, s.q.x1].map(u => this.project([s.x + u * c, y * 1.3, s.z - u * n], v))); if (b.some(p => !p)) continue; const x = b.map(p => p[0]), y = b.map(p => p[1]); out.push([Math.min(...x), Math.min(...y), Math.max(...x) - Math.min(...x), Math.max(...y) - Math.min(...y), s.t.id, b[0][2], s]); }
     for (const m of this.crew?.on.values() || []) { if (!m.at || m.kid) continue; const a = this.project([m.at[0], 0, m.at[1]], v), b = this.project([m.at[0], 2.3, m.at[1]], v); if (a && b) { const w = v.k / a[2] * 1.5; out.push([a[0] - w / 2, b[1], w, a[1] - b[1], m.r.project, a[2]]); } }
+    for (const h of this.homes || []) { const n = this.limits?.length ? 5.5 : 2.8, b = [[-n, 0], [n, 0], [-n, 6], [n, 6], [-n, 11], [n, 11]].slice(0, this.limits?.length ? 6 : 4).map(([u, y]) => this.project([h.x + u, y, h.z - 1], v)); if (b.some(p => !p)) continue; const x = b.map(p => p[0]), y = b.map(p => p[1]); out.push([Math.min(...x), Math.min(...y), Math.max(...x) - Math.min(...x), Math.max(...y) - Math.min(...y), 'home/' + h.who, b[0][2] + 50]); }     // 點小屋看額度；排最後，樹和牌子先
     return out.sort((a, b) => a[5] - b[5]);
   }
 

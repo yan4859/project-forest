@@ -48,7 +48,9 @@ const robot = ([eye, core]) => P2.drawnPiece((g, ink) => {
 
 const ease = k => k * k * (3 - 2 * k);
 export class Crew {
-  constructor(forest) { Object.assign(this, { forest, on: new Map(), leaving: [], want: [], pads: new Map() }); forest.H.onStep((t, dt) => this.step(dt)); }
+  constructor(forest) { Object.assign(this, { forest, on: new Map(), leaving: [], want: [], pads: new Map() }); forest.H.onStep((t, dt) => dt && this.step(dt)); }
+  // 有人正在出門、回家，或正在站起來
+  moving() { return this.leaving.length > 0 || [...this.on.values()].some(m => m.path.length || m.wait > 0 || m.hold > 0 || m.up < 1) || [...this.pads.values()].some(p => p.out || p.up < 1); }
 
   // 每一片站哪裡：樹的前面（整座森林正面看過來的那一側）。釘在地上，轉視角時不會跟著鏡頭跑。看不出是哪棵樹的留在自己的小屋前
   spots() {
@@ -178,6 +180,8 @@ export class Crew {
     m.ph += dt * Math.PI * 3.4; if (!m.path.length) { m.rest = .2 + m.rnd() * .5; }
     return [tall * .15 * Math.abs(Math.sin(m.ph)), .11 * Math.sin(m.ph)];
   }
+  // 這一格全部落地站好：接下來畫面要停很久，不能停在半空中
+  land() { for (const m of this.on.values()) { m.rest = 1; m.flip = m.face; } }
   step(dt) {
     const f = this.forest, still = f.still.matches, cam = f.front; this.clock = (this.clock || 0) + dt;
     for (const [id, p] of this.pads) { p.up = still ? (p.out ? 0 : 1) : Math.max(0, Math.min(1, p.up + (p.out ? -1 : 1) * dt / .5)); const k = Math.max(.01, ease(p.up)); p.node.scale.set(p.rx * 2 * k, 1, p.rz * 2 * k); if (p.out && !p.up) { this.lift(p); this.pads.delete(id); } }

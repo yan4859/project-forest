@@ -6,6 +6,7 @@
 
 在跑 Claude Code 或 Codex 的那台電腦上執行。它只讀這兩個程式本來就會寫的紀錄檔，不問模型、不花 token。
 送出去的只有四樣：對話代號、claude 或 codex、專案代號、開了幾個子 agent；不送標題、內容、指令。
+每 5 分鐘也會順便回報兩邊的額度（tools/limits.py）；不要的話加 --no-limits。
 
 怎麼知道在做哪個專案（越近的操作越重，明顯超過現在這棵才換）：
   1. 跑過 forest show／update／new <專案>   最準
@@ -20,6 +21,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -29,6 +31,7 @@ CLAUDE, CODEX = HOME + "/.claude/projects", HOME + "/.codex/sessions"
 EVERY = 3                    # 幾秒看一次
 BEAT = 10                    # 沒變也要送一次；森林 30 秒沒聽到就當作沒人在做
 RELOAD = 300                 # 多久重拿一次專案清單
+LIMITS = 300                 # 多久看一次額度
 QUIET = 300                  # 沒寫「做完了」、又這麼久沒動靜，就當作中斷了
 FADE = 0.93                  # 每往前一次操作，份量剩這麼多
 SAID, TOUCHED, STANDING, LEAST, STAY = 3.0, 1.0, 0.4, 0.3, 1.3
@@ -208,10 +211,22 @@ def server() -> str:
     return (os.environ.get("FOREST_URL") or (kept or [""])[-1] or "http://127.0.0.1:8813").rstrip("/")
 
 
+def limits(url: str) -> None:
+    """額度在旁邊慢慢讀，不耽誤機器人；讀不到就下次再說。"""
+    import limits as reader
+    while True:
+        try:
+            reader.send(url)
+        except (OSError, ValueError):
+            pass
+        time.sleep(LIMITS)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--once", action="store_true", help="只做一次")
     ap.add_argument("--dry", action="store_true", help="印出來，不送")
+    ap.add_argument("--no-limits", action="store_true", help="不要回報額度")
     a = ap.parse_args()
     url, opener = server(), urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -220,6 +235,8 @@ def main():
         with opener.open(urllib.request.Request(url + path, data, {"Content-Type": "application/json", "X-Forest": "1"}), timeout=5) as r:
             return json.load(r)
 
+    if not (a.once or a.dry or a.no_limits):
+        threading.Thread(target=limits, args=(url,), daemon=True).start()
     trees, loaded, sent, broken = None, 0.0, (None, 0.0), False
     while True:
         now = time.time()
