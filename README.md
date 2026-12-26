@@ -164,10 +164,10 @@ Content-Type: application/json
 
 ## 選用：額度牌
 
-`tools/crew.py` 開著時，每 5 分鐘也會看一次 Claude 和 Codex 的額度，顯示在兩間小屋的牌子上：還剩幾 %、幾點重置，剩兩成以下變紅色。點小屋或看「全部專案」清單有完整的字。不想要就加 `--no-limits`；只想回報額度就定時跑 `python3 tools/limits.py`（`--dry` 先看會送什麼）。
+`tools/crew.py` 開著時，每 5 分鐘也會看一次 Claude 和 Codex 的額度，顯示在兩間小屋旁邊的小木牌上：綠色是還很多，黃色是剩一半以下，紅色是剩兩成以下。幾點重置，點木牌、點小屋或看「全部專案」清單。不想要就加 `--no-limits`；只想回報額度就定時跑 `python3 tools/limits.py`（`--dry` 先看會送什麼）。
 
 - **Codex**：讀它自己寫在紀錄檔裡的數字，所以沒用 Codex 時不會更新。
-- **Claude**：請 Claude Code 指令去查，跟在裡面打 `/usage` 是同一份資料；不叫模型、不花額度，也不讀你的登入金鑰。指令要登入過（`claude auth login`），沒登入時牌子會寫「額度要先登入」。
+- **Claude**：請 Claude Code 指令去查，跟在裡面打 `/usage` 是同一份資料；不叫模型、不花額度，也不讀你的登入金鑰。指令要登入過（`claude auth login`），沒登入時牌子會寫「要先登入」。
 
 兩邊用的都不是公開規格，改版後可能要跟著改。自己寫回報程式的話，送這個：
 

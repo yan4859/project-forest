@@ -8,7 +8,7 @@ import { createLife } from 'papercraft/lib/paper-life.js';
 import * as EX from 'papercraft/examples/countryside.js';
 import { createHarness } from 'papercraft/harness.js';
 import { Crew } from './crew.js';
-import { homes, corners, house, sign, ROOM } from './home.js';
+import { homes, corners, house, meter, meterAt, meterSize, ROOM } from './home.js';
 import { Room, line } from './room.js';
 import { place as placeSigns, build as buildSign } from './signs.js';
 
@@ -214,8 +214,8 @@ export class Forest {
     this.room ||= new Room(); const plan = this.layoutFor(), shape = JSON.stringify([plan.n, plan.zones.map(z => [z.name, z.z0, z.z1])]), first = !this.H; let fresh = false;
     if (first) this.start(plan);
     if (shape !== this.shape) {
-      this.shape = shape; this.plan = plan; this.front = this.aim(plan.points); for (const t of this.trees) this.drop(t.h); for (const h of [...this.dress, ...this.homes || []]) this.drop(h); this.clearSigns(); this.room = new Room(); this.trees = []; this.dress = []; this.frame(true);
-      this.ground(); this.trees = plan.spots.map((s, i) => this.tree(s, i)); this.homes = plan.homes.map(q => { const node = house(this, q), h = this.H.popup(null, null, { node, height: 6, x: q.x, z: q.z, yaw: 0, order: this.order(q.z) }); this.H.glowing(h.group); h.who = q.who; h.house = node; this.room.add('home/' + q.who, [[-3.2, 3.2, 0], [-3.2, 3.2, -2], [-3.2, 3.2, -4.3]].map(([a, b, d]) => line(q.x, q.z + d, 0, a, b, 0, 8)).concat([-3.2, 3.2].map(a => ({ ax: q.x + a, az: q.z + .4, bx: q.x + a, bz: q.z - 4.4, y0: 0, y1: 8 })))); return h; }); fresh = true; this.boards(); this.setSigns(); this.frame(true); this.fill(); this.zones = plan.zones; if (first) this.live(); this.rise();
+      this.shape = shape; this.plan = plan; this.front = this.aim(plan.points); for (const t of this.trees) this.drop(t.h); for (const h of [...this.dress, ...this.homes || []]) this.drop(h); this.clearSigns(); for (const m of this.meters?.values() || []) this.dropSign(m); this.meters = new Map(); this.room = new Room(); this.trees = []; this.dress = []; this.frame(true);
+      this.ground(); this.trees = plan.spots.map((s, i) => this.tree(s, i)); this.homes = plan.homes.map(q => { const h = this.H.popup(null, null, { node: house(this, q), height: 6, x: q.x, z: q.z, yaw: 0, order: this.order(q.z) }); this.H.glowing(h.group); this.room.add('home/' + q.who, [[-3.2, 3.2, 0], [-3.2, 3.2, -2], [-3.2, 3.2, -4.3]].map(([a, b, d]) => line(q.x, q.z + d, 0, a, b, 0, 8)).concat([-3.2, 3.2].map(a => ({ ax: q.x + a, az: q.z + .4, bx: q.x + a, bz: q.z - 4.4, y0: 0, y1: 8 })))); return h; }); fresh = true; this.boards(); this.setSigns(); this.frame(true); this.fill(); this.zones = plan.zones; if (first) this.live(); this.rise();
     } else {
       this.plan = plan; const old = new Map(this.trees.map(t => [t.id, t]));
       this.trees = plan.spots.map((s, i) => { const t = old.get(s.p.id); old.delete(s.p.id); if (t && t.sig === this.sign(s.p, s.x, s.z)) return Object.assign(t, { p: s.p, index: i });
@@ -225,11 +225,14 @@ export class Forest {
     }
     this.crew?.sync(fresh); this.select(this.picked);
   }
-  // 小屋招牌上的額度：[{ who, rows: [{ label, left, when }] }]，字都由 app.js 寫好
+  // 小屋旁邊的額度牌：[{ who, rows: [{ label, left, when }] }]，字都由 app.js 寫好
   quota(limits) { const grew = !!limits.length !== !!this.limits?.length; this.limits = limits; if (!this.H) return; if (grew) this.build(this.projects); this.boards(); this.wake(); }
   boards() {
-    for (const h of this.homes || []) { const rows = this.limits?.find(l => l.who === h.who)?.rows || [], sig = JSON.stringify(rows); if (h.sig === sig || (!h.sig && !rows.length)) continue; h.sig = sig; sign(this, h.house, h.who, rows);
-      this.room.remove('board/' + h.who); if (rows.length) this.room.add('board/' + h.who, [line(h.x, h.z - 2, 0, -5.5, 5.5, 6, 12.5)]); }
+    this.meters ||= new Map(); for (const q of this.homes ? this.plan.homes : []) {
+      const rows = this.limits?.find(l => l.who === q.who)?.rows || [], sig = JSON.stringify(rows), old = this.meters.get(q.who); if ((old?.sig || '[]') === sig) continue; if (old) { this.dropSign(old); this.meters.delete(q.who); } if (!rows.length) continue;
+      const [x, z] = meterAt(q), { w, y0, y1 } = meterSize(rows.length), id = 'home/' + q.who, segs = [line(x, z, 0, -.12, .12, 0, y0), line(x, z, 0, -w / 2, w / 2, y0, y1)];
+      this.dress = this.dress.filter(h => { if (!h.segs?.some(a => segs.some(b => this.room.near(a, b)))) return true; this.room.remove(h.key); this.drop(h); return false; });
+      const h = this.H.popup(null, null, { node: meter(this, rows), height: 3, x, z, yaw: 0, level: true, order: this.order(z) }); this.room.add('sign/' + id, segs); if (this.crew) h.reset(1); this.meters.set(q.who, { id, h, sig, x, z, w, y1 }); }
   }
   // 誰正在哪棵樹施工
   work(robots) { this.robots = robots; this.crew?.set(robots); }
@@ -342,7 +345,7 @@ export class Forest {
   plates(v) {
     const out = []; for (const s of this.signs) { if (!s.t) continue; const c = Math.cos(s.yaw), n = Math.sin(s.yaw), b = [s.high + s.q.low, s.high + s.q.top].flatMap(y => [s.q.x0, s.q.x1].map(u => this.project([s.x + u * c, y * 1.3, s.z - u * n], v))); if (b.some(p => !p)) continue; const x = b.map(p => p[0]), y = b.map(p => p[1]); out.push([Math.min(...x), Math.min(...y), Math.max(...x) - Math.min(...x), Math.max(...y) - Math.min(...y), s.t.id, b[0][2], s]); }
     for (const m of this.crew?.on.values() || []) { if (!m.at || m.kid) continue; const a = this.project([m.at[0], 0, m.at[1]], v), b = this.project([m.at[0], 2.3, m.at[1]], v); if (a && b) { const w = v.k / a[2] * 1.5; out.push([a[0] - w / 2, b[1], w, a[1] - b[1], m.r.project, a[2]]); } }
-    for (const h of this.homes || []) { const n = this.limits?.length ? 5.5 : 2.8, b = [[-n, 0], [n, 0], [-n, 6], [n, 6], [-n, 11], [n, 11]].slice(0, this.limits?.length ? 6 : 4).map(([u, y]) => this.project([h.x + u, y, h.z - 1], v)); if (b.some(p => !p)) continue; const x = b.map(p => p[0]), y = b.map(p => p[1]); out.push([Math.min(...x), Math.min(...y), Math.max(...x) - Math.min(...x), Math.max(...y) - Math.min(...y), 'home/' + h.who, b[0][2] + 50]); }     // 點小屋看額度；排最後，樹和牌子先
+    for (const [id, x, z, n, y] of [...this.plan.homes.map(h => ['home/' + h.who, h.x, h.z - 1, 2.8, 7]), ...[...this.meters?.values() || []].map(m => [m.id, m.x, m.z, m.w / 2, m.y1])]) { const b = [[-n, 0], [n, 0], [-n, y], [n, y]].map(([u, y]) => this.project([x + u, y, z], v)); if (b.some(p => !p)) continue; const X = b.map(p => p[0]), Y = b.map(p => p[1]); out.push([Math.min(...X), Math.min(...Y), Math.max(...X) - Math.min(...X), Math.max(...Y) - Math.min(...Y), id, b[0][2] + 50]); }     // 點小屋或額度牌看額度；排最後，樹和牌子先
     return out.sort((a, b) => a[5] - b[5]);
   }
 

@@ -46,11 +46,11 @@ async function refresh(force) {
 }
 const WHO = { claude: 'Claude', codex: 'Codex' };
 function crew(now) { if (JSON.stringify(now) === JSON.stringify(work)) return; work = now; forest?.work(work); if (data) { renderList(); renderDetail(); } }
-// ---- 額度：剩多少、幾點重置。每次問伺服器時重算一次，過了重置時間、過了午夜，牌子上的字自己會換 ----
+// ---- 額度：剩多少、幾點重置。每次問伺服器時重算一次，過了重置時間、牌子上的字自己會換 ----
 const clock = at => { const d = new Date(at * 1000), n = Math.round((new Date(d.toDateString()) - new Date(new Date().toDateString())) / 864e5), t = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; return n === 0 ? t : n === 1 ? `明天 ${t}` : `${d.getMonth() + 1}/${d.getDate()} ${t}`; };
 const length = m => m === 10080 ? '每週' : m % 1440 ? `${Math.round(m / 6) / 10} 小時` : `${m / 1440} 天`;
 const past = w => w.resets && w.resets * 1000 < Date.now();          // 重置過了、還沒有新的數字：不拿舊數字充數
-const boards = () => limits.map(l => ({ who: l.who, rows: l.problem ? [{ label: '額度要先登入', left: null, when: '' }] : l.windows.map(w => snap ? { label: length(w.minutes), left: null, when: ' ' } : past(w) ? { label: `${length(w.minutes)} 已重置`, left: null, when: '' } : { label: `${length(w.minutes)} 剩 ${100 - w.used}%`, left: 100 - w.used, when: w.resets ? clock(w.resets) : '' }) }));
+const boards = () => limits.map(l => ({ who: l.who, rows: l.problem ? [{ label: '要先登入', left: null }] : l.windows.map(w => snap ? { label: length(w.minutes), left: null } : past(w) ? { label: `${length(w.minutes)}已重置`, left: null } : { label: `${length(w.minutes)}剩 ${100 - w.used}%`, left: 100 - w.used }) }));
 let hung = '';
 function quota() { const b = boards(), k = JSON.stringify(b); if (!forest || k === hung) return; hung = k; forest.quota(b); }
 const quotaText = l => l.problem ? `讀不到，要在跑 Agent 的電腦上執行一次 claude auth login` : l.windows.map(w => past(w) ? `${length(w.minutes)}的已經重置，等下一次讀到新數字` : `${length(w.minutes)}剩 ${100 - w.used}%${w.resets ? `，${clock(w.resets)} 重置` : ''}`).join('；') + `（${clock(l.at)} 讀到）`;
@@ -204,7 +204,7 @@ setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 
 $('#legend').innerHTML = `<h2 style="font-size:16px">怎麼看</h2><dl>
   <dt>樹的大小</dt><dd>做到哪個階段：種子、幼苗、小樹、大樹、結果</dd><dt>葉子多寡</dt><dd>最近 30 天更新得多不多</dd><dt>名字牌</dt><dd>矮的米色牌：現在不用你處理</dd><dt style="color:var(--water)">藍色高牌</dt><dd>在等你驗收、回答或動手，水滴裡是幾件</dd><dt>多久</dt><dd>Agent 估的、你要親自花的時間；黃底的一次要 30 分鐘以上</dd><dt style="color:var(--wet)">綠色高牌</dt><dd>你澆過水了，等下次開工</dd>
-  <dt style="color:var(--leaf)">黃葉</dt><dd>一片是一個還沒解決的問題</dd><dt style="color:var(--fruit)">果實</dt><dd>一顆是交付過的一版</dd><dt>燈籠</dt><dd>大樹（一個專案管很多東西）底下的一個服務，壞了就不亮</dd><dt>機器人</dt><dd>Agent 正在做這個專案：橘眼睛是 Claude，藍眼睛是 Codex。開工時從路盡頭自己的小屋走過去，收工再走回家；留在小屋前的，看不出在做哪一個。</dd><dt>小屋的牌子</dt><dd>額度還剩多少、幾點重置；剩兩成以下變紅色。點小屋看完整的。</dd><dt>小機器人</dt><dd>旁邊那個 Agent 開的子 Agent，清單上寫成「＋幾個」</dd><dt>腳下的色紙</dt><dd>這棵樹正在施工：橘色是 Claude，藍色是 Codex，各半就是兩個都在</dd><dt>積雪</dt><dd>暫停中</dd><dt>樹樁</dt><dd>放棄了</dd></dl><p class="muted" style="margin-top:10px">${matchMedia('(pointer:coarse)').matches ? '點樹，鏡頭會靠過去。一指拖曳轉圈，兩指縮放和移動。' : '點樹或名字，鏡頭會靠過去。拖曳轉圈，滾輪縮放，右鍵或按住 Shift 拖曳可以移動。'}按「看整座森林」回到原位。</p><p class="muted">紙雕做法來自 papercraft（MIT 授權）。</p>`;
+  <dt style="color:var(--leaf)">黃葉</dt><dd>一片是一個還沒解決的問題</dd><dt style="color:var(--fruit)">果實</dt><dd>一顆是交付過的一版</dd><dt>燈籠</dt><dd>大樹（一個專案管很多東西）底下的一個服務，壞了就不亮</dd><dt>機器人</dt><dd>Agent 正在做這個專案：橘眼睛是 Claude，藍眼睛是 Codex。開工時從路盡頭自己的小屋走過去，收工再走回家；留在小屋前的，看不出在做哪一個。</dd><dt>小屋旁的木牌</dt><dd>額度還剩多少：綠色還很多，黃色剩一半以下，紅色剩兩成以下。點它或小屋，看幾點重置。</dd><dt>小機器人</dt><dd>旁邊那個 Agent 開的子 Agent，清單上寫成「＋幾個」</dd><dt>腳下的色紙</dt><dd>這棵樹正在施工：橘色是 Claude，藍色是 Codex，各半就是兩個都在</dd><dt>積雪</dt><dd>暫停中</dd><dt>樹樁</dt><dd>放棄了</dd></dl><p class="muted" style="margin-top:10px">${matchMedia('(pointer:coarse)').matches ? '點樹，鏡頭會靠過去。一指拖曳轉圈，兩指縮放和移動。' : '點樹或名字，鏡頭會靠過去。拖曳轉圈，滾輪縮放，右鍵或按住 Shift 拖曳可以移動。'}按「看整座森林」回到原位。</p><p class="muted">紙雕做法來自 papercraft（MIT 授權）。</p>`;
 const hear = on => { localStorage.setItem('forest-sound', on ? '1' : ''); $('#sound').textContent = on ? '紙聲：開' : '紙聲：關'; $('#sound').setAttribute('aria-pressed', !!on); forest?.setSound(on); };
 tab(snap && !wide.matches ? 'forest' : 'water');
 if (!data) await refresh(true); route();

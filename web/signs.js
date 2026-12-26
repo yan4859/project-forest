@@ -26,14 +26,22 @@ export function plan(kind, name, count, size) {
   const h = lines.length * s * 1.12 + s * .42, icon = kind === 'thirsty' ? .82 : kind === 'watered' ? .8 : 0, k = icon ? Math.max(.74, h * .46) : 0, pad = k * .5; w += pad;
   return { kind, name, count, lines, s, w, h, k, pad, x0: -w / 2 - (k ? k * 1.12 : 0), x1: w / 2, top: k ? Math.max(h, h / 2 - k * .14 + k * (kind === 'thirsty' ? 1.47 : .95)) : h, low: k ? Math.min(0, h / 2 - k * .14 - k * .95) : 0 };
 }
+// 兩個形狀疊在一起，只留最外圈：從 a 的第一點（要在 b 外面）沿著邊走，碰到另一個就換過去。兩個都要逆時針。裡面不能留線，不然紙邊會印成一條切線
+export function union(a, b) {
+  const out = [], all = [a, b]; let on = 0, i = 0, at = a[0], from = -1;
+  for (let n = 0; n < 400; n++) {
+    out.push(at); const p = all[on], to = p[(i + 1) % p.length], o = all[1 - on]; let best = null;
+    for (let k = 0; k < o.length; k++) { const c = o[k], d = o[(k + 1) % o.length], rx = to[0] - at[0], ry = to[1] - at[1], sx = d[0] - c[0], sy = d[1] - c[1], z = rx * sy - ry * sx; if (z >= 0 || k === from) continue;      // 只在「另一個從裡面往外走」的地方換
+      const t = ((c[0] - at[0]) * sy - (c[1] - at[1]) * sx) / z, u = ((c[0] - at[0]) * ry - (c[1] - at[1]) * rx) / z; if (t > 1e-6 && t <= 1 && u >= 0 && u < 1 && (!best || t < best.t)) best = { t, k, at: [at[0] + rx * t, at[1] + ry * t] }; }
+    if (best) { from = i; on = 1 - on; i = best.k; at = best.at; } else { from = -1; i = (i + 1) % p.length; at = to; if (!on && !i) break; }
+  }
+  return out;
+}
 function outline(q, high) {
   const { w, h, k, kind } = q, W = w / 2, c = Math.min(.16, h * .16), p = kind === 'zone' ? .13 : .075, out = [[-p, 0], [p, 0], [p, high], [W - c, high], [W, high + c], [W, high + h - c], [W - c, high + h]];
   if (!k) return [...out, [-W + c, high + h], [-W, high + h - c], [-W, high + c], [-W + c, high], [-p, high]];
-  const cx = -W - k * .28, cy = high + h / 2 - k * .14, arc = (kind === 'thirsty' ? DROP(k) : DISC(k * .95)).map(([x, y]) => [x + cx, y + cy]), i = arc.findIndex((a, n) => n > 0 && a[0] < -W && arc[n - 1][0] >= -W), left = []; for (let n = 0; n < arc.length; n++) { const a = arc[((i < 0 ? 0 : i) + n) % arc.length]; if (a[0] < -W - .001) left.push(a); }
-  const all = kind === 'thirsty' ? (cx < -W && arc[0][0] < -W ? arc : left) : left;
-  const chord = side => { let best = null; for (let n = 0; n < arc.length; n++) { const a = arc[n], b = arc[(n + 1) % arc.length]; if ((a[0] < -W) !== (b[0] < -W)) { const y = a[1] + (b[1] - a[1]) * (-W - a[0]) / (b[0] - a[0]); if (best === null || (side > 0 ? y > best : y < best)) best = y; } } return best; }, yt = chord(1), yb = chord(-1);
-  const start = all.reduce((m, a, n) => Math.hypot(a[0] + W, a[1] - yt) < Math.hypot(all[m][0] + W, all[m][1] - yt) ? n : m, 0), turn = [...all.slice(start), ...all.slice(0, start)];
-  return [...out, [-W, high + h], [-W, yt], ...turn, [-W, yb], [-W, high], [-p, high]];
+  const cx = -W - k * .28, cy = high + h / 2 - k * .14;
+  return union([...out, [-W + c, high + h], [-W, high + h - c], [-W, high + c], [-W + c, high], [-p, high]], (kind === 'thirsty' ? DROP(k) : DISC(k * .95)).map(([x, y]) => [x + cx, y + cy]));
 }
 function paint(q, high, back) {
   const { kind, w, h, k, lines, s, count, pad } = q, L = LOOK[kind], m = back ? -1 : 1, W = w / 2;

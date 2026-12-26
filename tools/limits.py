@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""額度回報（選用）：Claude 和 Codex 的額度剩多少、什麼時候重置，顯示在森林裡兩間小屋的牌子上。
+"""額度回報（選用）：Claude 和 Codex 的額度剩多少、什麼時候重置，顯示在森林裡兩間小屋旁邊的木牌上。
 
     python3 tools/limits.py          讀一次、送一次
     python3 tools/limits.py --dry    只印出來，不送
