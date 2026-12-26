@@ -101,7 +101,7 @@ Run `python3 tools/crew.py` on the machine where Claude Code or Codex runs. It r
 
 While it runs, it also checks your Claude and Codex plan limits every 5 minutes and shows what is left on a small sign beside each cabin (green, yellow, red). Click it to see when it resets. Codex limits come from its own log files; Claude limits come from asking the Claude Code CLI (sign in once with `claude auth login`), with no model call. Turn it off with `--no-limits`.
 
-The page can stay open: after 20 seconds without input it stops drawing. While an agent is working, the robots hop briefly every 10 seconds.
+The page can stay open: after 20 seconds without input it stops drawing. While an agent is working, the robots hop briefly every 10 seconds. For a screen nobody touches (a TV in the room), add `?show` to the address: only the forest is shown, without the list, buttons, hints or mouse pointer.
 
 To write your own reporter, post the complete current list about every 10 seconds (it is cleared after 30 seconds of silence). See [examples/fake-crew.sh](examples/fake-crew.sh).
 

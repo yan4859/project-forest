@@ -7,6 +7,8 @@ const KIND = { verify: '請你驗收', answer: '請你回答', do: '請你動手
 const DEFAULT_OPTIONS = { verify: ['正常', '有問題'], do: ['做好了'], guide: ['可以開始', '先放著'], wait: ['到了'], answer: [] };
 const GROUPS = ['家裡', '裝置', '軟體', '研究', '學習', '構想'];
 const wide = matchMedia('(min-width:900px)');
+// 展示模式（網址加 ?show）：只留森林，給沒人操作、一直開著的螢幕用（例如房間裡的電視）。面板、按鈕、提示都不出現
+const show = new URLSearchParams(location.search).has('show'); if (show) document.body.classList.add('show');
 
 let work = [];                                            // 現在誰在哪棵樹施工：[{ id, who, project }]
 // 伺服器把現在的資料直接放在網頁裡，不用再問一次；still 是伺服器先畫好的森林圖，snap 是伺服器正在叫這一頁畫那張圖
@@ -160,7 +162,7 @@ async function handIn() {
 }
 let peeked = null;
 function peek(id) { peeked = id; const p = id && byId(id), el = $('#peek'); el.hidden = !p; if (p) { el.innerHTML = `<b><span>${esc(p.name)}</span>${badges(p)}</b><small>${p.stage === 'seed' ? '種子・' + esc(p.summary) : `${STAGE[p.stage]}・${STATE[p.state]}・${esc(when(p.updated))}更新`}${sum(p.minutes) ? '・等你的事' + sum(p.minutes) : ''}</small><em>打開</em>`; forest?.select(id); forest?.fly(id); } else if (forest) forest.select(open); }
-function inset() { if (forest) { forest.inset = wide.matches ? [16, open ? 480 : 8, 60, 372] : [82, 4, 118, 4]; forest.paused = !wide.matches && (document.body.dataset.tab !== 'forest' || !!open); } }
+function inset() { if (forest) { forest.inset = show ? [16, 16, 16, 16] : wide.matches ? [16, open ? 480 : 8, 60, 372] : [82, 4, 118, 4]; forest.paused = !show && !wide.matches && (document.body.dataset.tab !== 'forest' || !!open); } }
 
 function render() {
   if (!data) { $('#summary').textContent = '連不上伺服器。確認它有在跑、這台裝置有開 Tailscale，再重新整理。'; return; }
