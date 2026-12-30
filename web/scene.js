@@ -84,7 +84,7 @@ function lantern(lit) {
 
 export class Forest {
   constructor(stage, { onPick, onFrame }) {
-    Object.assign(this, { stage, onPick, onFrame, trees: [], zones: [], dress: [], cam: { x: 0, z: 0, dist: 66, near: 0, sx: 0, sy: 0, yaw: 0, pitch: PITCH }, yaw: 0, pitch: PITCH, at: null, free: false, quick: 0, pads: [0, 0, 0, 0], prints: new Map(), busy: 0, last: 0, awake: 0, speed: 1, hush: false });
+    Object.assign(this, { stage, onPick, onFrame, trees: [], zones: [], dress: [], cam: { x: 0, z: 0, dist: 66, near: 0, sx: 0, sy: 0, yaw: 0, pitch: PITCH }, yaw: 0, pitch: PITCH, at: null, free: false, quick: 0, pads: [0, 0, 0, 0], prints: new Map(), busy: 0, last: 0, awake: 0, speed: 1, hush: false, slow: 0, pace: 16, paced: 0, eased: 4000, retry: 0, hold: 60000 });
     this.still = matchMedia('(prefers-reduced-motion: reduce)'); this.dark = matchMedia('(prefers-color-scheme: dark)');
     this.dark.addEventListener('change', () => this.mood());
   }
@@ -250,7 +250,7 @@ export class Forest {
     this.loop = on => { if (this.resting === !on) return; this.resting = !on; clearInterval(this.beats); this.count = -1; set.call(H.renderer, on ? now => this.tick(now) : null); if (on) this.last = performance.now(); else if (!this.still.matches && !this.hush) this.beats = setInterval(() => this.beat(), BEAT); };
     for (const e of ['pointermove', 'pointerdown', 'wheel', 'keydown']) addEventListener(e, () => this.stir(), { passive: true, capture: true }); document.addEventListener('visibilitychange', () => document.hidden || this.stir()); this.awake = performance.now() + CALM;
     H.start(); this.post = window.__papercraft.post; this.mood();
-    addEventListener('resize', () => { this.slow = 0; if (this.plan && this.layoutFor().n !== this.plan.n) this.build(this.projects); this.frame(true); });
+    addEventListener('resize', () => { Object.assign(this, { slow: 0, pace: 16, paced: 0 }); if (this.plan && this.layoutFor().n !== this.plan.n) this.build(this.projects); this.frame(true); });
     H.setCameraController((t, dt, { camera, target, lights }) => {
       this.lamps = lights;
       const c = this.cam, g = this.goal, still = this.still.matches, k = still ? 1 : 1 - Math.exp(-dt * (performance.now() < this.quick ? 14 : 4.5)); for (const n in g) c[n] += (g[n] - c[n]) * k;
@@ -276,10 +276,18 @@ export class Forest {
     if (calm && (this.still.matches || !this.speed) && this.drawn) return this.loop(false);
     if (!rush && (this.still.matches || now - this.last < 30)) return;                         // 沒人在動時每秒約 30 張就夠，省電
     if (!rush && this.later?.length) { const [s, node] = this.later.shift(); if (s.h) node.userData.finish(); }
-    const gap = now - this.last; this.last = now; this.speed = calm ? Math.max(0, this.speed - gap / 1500) : 1; this.clock = (this.clock ?? now - 16) + Math.min(50, gap) * this.speed; this.draw(this.clock); if (!this.drawn) { this.drawn = true; this.canvas.classList.add('ready'); }
-    if (rush && gap < 200) { this.pace = (this.pace || 16) * .95 + gap * .05; if (this.pace > 30 && (this.slow || 0) < 2 && now > (this.eased || 4000)) { this.slow = (this.slow || 0) + 1; this.pace = 16; this.eased = now + 3000; const { w, h } = this.H.frame, pr = Math.min(devicePixelRatio, 2) / (1 + this.slow * .5); this.H.renderer.setPixelRatio(pr); this.H.renderer.setSize(w, h, false); this.post.setSize(w, h); } }   // 跟不上就畫粗一點
+    const gap = now - this.last; this.last = now; this.speed = calm ? Math.max(0, this.speed - gap / 1500) : 1; if (rush && gap > 0 && gap < 200) this.keepUp(now, gap); this.clock = (this.clock ?? now - 16) + Math.min(50, gap) * this.speed; this.draw(this.clock); if (!this.drawn) { this.drawn = true; this.canvas.classList.add('ready'); }
     this.onFrame?.(this.view());
   }
+
+  // 跟不上就畫粗一點（最多兩級，但不低於螢幕的 1 倍，再粗字就糊了）；順了一陣子再畫細一級，每降一次就等更久才試，免得來回跳
+  ratio(slow) { const full = Math.min(devicePixelRatio, 2); return Math.max(Math.min(full, 1), full / (1 + slow * .5)); }
+  keepUp(now, gap) {
+    this.pace = this.pace * .95 + gap * .05; this.paced++; if (now < this.eased) return;
+    if (this.pace > 30 && this.slow < 2 && this.ratio(this.slow + 1) < this.ratio(this.slow)) { this.grain(this.slow + 1, now); this.retry = now + this.hold; this.hold = Math.min(this.hold * 2, 1800000); }
+    else if (this.slow && this.pace < 20 && this.paced > 90 && now > this.retry) { this.grain(this.slow - 1, now); this.retry = now + this.hold; }
+  }
+  grain(slow, now) { const { w, h } = this.H.frame, { renderer } = this.H; Object.assign(this, { slow, pace: 16, paced: 0, eased: now + 3000 }); renderer.setPixelRatio(this.ratio(slow)); renderer.setSize(w, h, false); this.post.setSize(w, h); }
 
   // ---- 印地面：每一區一張撕下來的色紙，中間一條小路 ----
   ground() {
